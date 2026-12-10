@@ -21,12 +21,12 @@ HOW TO RUN TRAINING (always from MY OWN PowerShell window, started from the Star
 
 TRAINING SETUP (bot-v3, checkpoints in data/checkpoints/bot-v3, every 1M, keeps 100 (~174 MB each))
 - Policy and critic (2048, 2048, 1024, 1024). LookupTableAction (90 actions), 8-tick repeat (15 decisions/s).
-- ts_per_iteration 100k, exp_buffer 300k, batch 100k, minibatch 25k, epochs 2, ent_coef 0.01, lr 3e-4 (policy+critic), gamma 0.99 (default), standardize_returns True, 1v1 self-play.
+- ts_per_iteration 100k, exp_buffer 300k, batch 100k, minibatch 25k, epochs 2, ent_coef 0.005 (0.01 until ~315M), lr 3e-4 (policy+critic), gamma 0.99 (default), standardize_returns True, 1v1 self-play.
 - Observation: DefaultObs (92) + pad vision (20) = 112 (pad_vision_obs.py: 4 nearest available pads, car frame: forward, right, distance, big, present). Checkpoints before ~258M have 92 inputs; graft.py widened the 258M checkpoint with zero weights (originals in data/checkpoints/pre-graft). evaluate.py slices obs for old bots automatically.
 - STAGE switch in train.py (make_rewards). Rewards are NOT saved in checkpoints, so the network carries over between stages.
 
 CURRENT: STAGE 8 (started at ~299M)
-- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 12, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15.
+- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 12, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15. (ZS 6 from ~320M, see below.)
 - Episode starts: kickoff 40% / chase-back defense drill 20% / front-on defense drill 20% / shot drill 10% / fast strike drill 10%.
 - Why stage 8 exists: probe_bot.py on the 289M bot showed the CRITIC values a full tank highly (+17% of the value spread, ~10x a 2000 uu push upfield) but the POLICY doesn't steer onto pads (pad left vs right changes steer by 0.02 on a -1..+1 scale). Diagnosis: credit assignment. The pickup reward arrives after the fact, buried in Ball to goal's per-step swings (it was 61% of reward). Fix: Pad guidance (per-step reward for closing in on the nearest pad when low on boost; locked target; can't be farmed) + Ball to goal ZS 20 -> 12 (less noise).
 - How to judge stage 8:
@@ -34,6 +34,9 @@ CURRENT: STAGE 8 (started at ~299M)
   2. ~10-15M: big/small pads per minute up (were ~1.4 / ~8.2), boost at hit up (~12.7), empty tank % down (~73%).
   3. Guardrail: saves (~1.6/min) and goals conceded. If saves drop >10%, Ball to goal ZS back to 16.
   4. ~15M: evaluate.py newest vs 289131302 (60 games, sampled actions).
+- Stage 8 result at ~315M: ball skills best of v3 (powershots ~0.31, on target ~22%, saves ~1.9/min, line-up 25 deg). Boost habits unchanged (big pads 1.46/min, empty tank 73%). Probe of 315034264: critic boost value +22%, pad steering difference only 0.036, policy very random (entropy 3.88 of 4.50, top move 8%, steer L/S/R 36/34/29%). Pad order bug ruled out. (304032930 was corrupted by a crash right after saving; moved to data/checkpoints/broken.)
+- ~315M: ent_coef 0.01 -> 0.005 (stage 8 rewards unchanged). Judge at ~330M: entropy drifting down, pad steering > 0.036, pads/min up; guardrail powershots ~0.31 and saves ~1.9 must not drop >10% (else back to 0.01). If pads still don't move, stop chasing boost and go to flip-for-speed.
+- ~320M (Raul's call, after only ~2.6M steps of ent_coef 0.005, entropy 3.91 -> 3.78): Ball to goal ZS 12 -> 6 too. Treated as ONE diagnosis (fine skills drowned by noise + randomness), so judge both together at ~335M. Evidence: scripted head-to-head (padchaser vs chaser, signed per-car rewards, gamma 0.99 returns): ZS was ~64% of return variance at 12; at 6 it is ~43%, return std ~94 -> ~65, pad rewards' share ~13% -> ~25%. Padchaser still out-earns chaser by ~+280/min (incentive OK). Guardrail: saves ~1.9/min, goals conceded; if worse >10%, ZS back to 12 first.
 
 HISTORY (what was tried; don't repeat blindly)
 - Stage 0 (tutorial rewards) learned nothing; stage 1 touch warm-up fixed it (hits 0.7 -> ~20/min).

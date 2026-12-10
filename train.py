@@ -172,10 +172,16 @@ def make_rewards(stage):
         #   - Ball to goal ZS 20 -> 12: it was ~61% of all reward and swings +/- every step,
         #     drowning the feedback for every fine skill (pads, flips, hard hits).
         # Watch saves and goals conceded: ZS also rewards keeping the ball away from your goal.
+        # ~320M: ZS 12 -> 6 (together with ent_coef 0.01 -> 0.005 at ~318M; one diagnosis:
+        # fine skills are drowned by noise + randomness). 20 -> 12 gave the best ball skills of
+        # v3 (powershots ~0.31, on target ~22%, saves ~1.9) but pads didn't move. A scripted
+        # head-to-head showed ZS is still ~64% of the swings in future reward, while one steering
+        # decision toward a pad is worth ~1-2 against swings of ~94.
+        # If saves (~1.9/min) drop >10% or goals conceded rise, go back to 12.
         return [
             ("Shot", ShotReward(), 100.0),
             ("Power touch", PowerTouchReward(), 25.0),
-            ("Ball to goal ZS", ZeroSumBallToGoalReward(), 12.0),
+            ("Ball to goal ZS", ZeroSumBallToGoalReward(), 6.0),
             ("Aligned approach", AlignedApproachReward(), 3.0),
             ("Speed to ball", SpeedTowardBallReward(), 0.5),
             ("In air", InAirReward(), 0.15),
@@ -302,7 +308,13 @@ if __name__ == "__main__":
         # If you get a CUDA "out of memory" error, halve this to 12_500.
         ppo_minibatch_size=25_000,
         ppo_epochs=2,
-        ppo_ent_coef=0.01,  # keeps the bot trying new things; the guide calls 0.01 the golden value
+        # Bonus for staying random (keeps the bot trying new things). The guide calls 0.01 the
+        # golden value for a fresh bot. ~315M: 0.01 -> 0.005. Entropy sat at ~3.8-3.9 of a max
+        # 4.50 for 150M+ steps; probe_bot.py: top move only 8% likely, steer left/straight/right
+        # 36/34/29%, pad steering difference just 0.036. Too random to show fine preferences.
+        # Expect entropy to drift down. If powershots (~0.31) or saves (~1.9) drop >10%, or
+        # entropy falls below ~3.0 quickly, go back to 0.01.
+        ppo_ent_coef=0.005,
         # Fresh bot that can't score yet -> 2e-4 (Zealan's guide). Tune toward a clip
         # fraction of ~0.08: much lower -> raise, much higher or unstable -> lower.
         # v3 at ~82M: 2e-4 -> 3e-4. Clip fraction sat at ~0.05 and progress plateaued from
