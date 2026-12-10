@@ -25,7 +25,7 @@ TRAINING SETUP (bot-v3, checkpoints in data/checkpoints/bot-v3, every 1M, keeps 
 - Observation: DefaultObs (92) + pad vision (20) = 112 (pad_vision_obs.py: 4 nearest available pads, car frame: forward, right, distance, big, present). Checkpoints before ~258M have 92 inputs; graft.py widened the 258M checkpoint with zero weights (originals in data/checkpoints/pre-graft). evaluate.py slices obs for old bots automatically.
 - STAGE switch in train.py (make_rewards). Rewards are NOT saved in checkpoints, so the network carries over between stages.
 
-CURRENT: STAGE 9 from ~389M (see STAGE 9 below). STAGE 8 history (started at ~299M):
+CURRENT: STAGE 10 from ~411M (see STAGE 10 below; stage 9 ran ~389-411M). STAGE 8 history (started at ~299M):
 - Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 12, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15. (ZS 6 from the relaunch at ~334M, see below.)
 - Episode starts: kickoff 40% / chase-back defense drill 20% / front-on defense drill 20% / shot drill 10% / fast strike drill 10%.
 - Why stage 8 exists: probe_bot.py on the 289M bot showed the CRITIC values a full tank highly (+17% of the value spread, ~10x a 2000 uu push upfield) but the POLICY doesn't steer onto pads (pad left vs right changes steer by 0.02 on a -1..+1 scale). Diagnosis: credit assignment. The pickup reward arrives after the fact, buried in Ball to goal's per-step swings (it was 61% of reward). Fix: Pad guidance (per-step reward for closing in on the nearest pad when low on boost; locked target; can't be farmed) + Ball to goal ZS 20 -> 12 (less noise).
@@ -61,6 +61,27 @@ STAGE 9 (ACTIVE from the next relaunch after ~389M; STAGE = 8 restores stage 8) 
   Air stats flat -> Air touch 60 -> 100. Air up but eval <= 50% (over-committing) -> 30 or back to stage 8.
 - Also: test_rewards.py steer sign is now found by physics (the old touch-count test was random and sometimes broke a run);
   new drivers jumper/hopper; summarize_log.py has air columns.
+
+STAGE 9 RESULT at ~404M (15M steps, relaunches 388.7M and 390.1M): harmless but weak. Taken in the air ~28.8 -> ~30%,
+  air hits 7.75 -> peak 10.6 -> ~8%, ball height at hit ~126-131, Air touch ~0.2-0.3% of reward. Powershots ~0.5, saves ~2.7-2.9
+  (best), pads ~1.70. 400M milestone kept (400143744).
+- Why: going early paid only ~6-7 per Air touch (most early touches are low and soft) against return swings of ~100.
+- High-ball drill (drills.py HighBallDrillMutator) built and TESTED, not used: 404M bot took the drill's ball in the air only 15%,
+  paid air touches per car-min 1.02 vs 0.94 normal. Chances aren't the bottleneck (~9 high balls/min); pay per early touch is.
+- STAGE 10 (ACTIVE from the relaunch after ~411M; STAGE = 9 restores stage 9) = stage 9 + Early touch 45 (designed at 30) (rewards.py EarlyTouchReward): the FIRST touch on a
+  high ball (went above 250 uu untouched) before it lands (> 110 uu), any height, pays direction x (0.3 + 0.7 x impulse).
+  Same definition as the "taken in the air" stat. On the 404M bot: pays 1.07 touches per car-min, avg 0.74 (x45 = ~33 per touch,
+  ~5x Air touch), adds ~2.3-2.7% of return variance (1.3% at 30). Scripted: idle/random/hopper 0, liner 0.9, chaser 12.5, jumper 14.6 per min.
+  Head-to-head crude jumper vs chaser: goals 20-26 and 15-30, and the stage 10 totals still favour the chaser (-43, -123), so the
+  reward doesn't make badly-timed jumping profitable; outcomes still decide.
+- Miss cost (scratchpad whiff_cost.py, 411M bot, 120 game min, stage 10 rewards, next 10 s): success 175.6, miss 98.7, no try 114.7;
+  goal conceded within 5 s 0% / 2.7% / 2.5%; success rate when trying 22.7%. Break-even success rate: stage 9 ~29% (so waiting was
+  the better deal), Early 30 ~21%, Early 45 ~18%. Raul chose 45. Re-test at 45: liner 1.0, chaser 18.8, jumper 23.1, hopper 0 per min;
+  crude jumper vs chaser goals 20-32, totals -82 (bad jumping still doesn't pay). Don't reward attempts (brainless) or remove the miss
+  cost (it teaches when to go).
+- Judge stage 10 at ~15M: taken in the air 30 -> >= 36%, air hits % up. Guardrails: powershots >= ~0.45, saves >= ~2.5,
+  on target >= ~23%, clip < 0.12; then evaluate.py vs 388742540 or the 400M milestone. Flat -> try the drill (more reps for a bot that now tries), or Early 45 -> 60;
+  saves/goals conceded worse (over-committing) -> back to stage 9.
 
 HISTORY (what was tried; don't repeat blindly)
 - Stage 0 (tutorial rewards) learned nothing; stage 1 touch warm-up fixed it (hits 0.7 -> ~20/min).

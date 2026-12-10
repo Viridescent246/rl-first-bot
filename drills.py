@@ -243,3 +243,50 @@ class CounterAttackDrillMutator(StateMutator[GameState]):
             dpos[1] = np.clip(dpos[1], -fy, fy)
             _place_car(car, dpos, heading + np.radians(random.uniform(-30, 30)),
                        random.uniform(0, 1400), random.uniform(0, 100))
+
+
+class HighBallDrillMutator(StateMutator[GameState]):
+    """A race for a HIGH ball (stage 9, ~404M): practise meeting it in the air instead of waiting.
+
+    At 388-404M the bot let ~70% of high balls land before touching them, and Air touch alone
+    (paid only for real air touches) stayed at ~0.3% of reward: successful air touches were too
+    rare to learn from. This drill hands it many easy-to-medium chances, like the shot drills did.
+
+    - Ball: away from the walls, 350-900 uu up, falling or lobbed (up to +600 uu/s up),
+      drifting 0-600 uu/s sideways: it lands in roughly 0.7-2 s.
+    - Near car (random team): 500-1300 uu from the ball, facing it (+/-20 deg), already moving
+      400-1500 uu/s, 30-100 boost. It can get there first if it goes early.
+    - Far car: 1500-3000 uu from the ball on a random side, facing it, 0-1200 uu/s, 20-100 boost.
+      It learns to contest (or to recover) instead of watching.
+    Then the episode plays on like any other. Must run after FixedTeamSizeMutator. Designed for 1v1.
+
+    NOT USED YET. Tested at 404M (40 game min, drill-only starts): the bot took the drill's high
+    ball in the air only 15% of the time, and paid air touches per car-minute didn't rise
+    (1.02 vs 0.94 in normal starts): one chance per ~45 s episode, ignored. Try it once the bot
+    actually goes for high balls (then the extra reps can help).
+    """
+
+    def apply(self, state: GameState, shared_info: Dict[str, Any]) -> None:
+        cars: List = list(state.cars.values())
+        near = random.choice(cars)
+        fx, fy = ShotDrillMutator.FIELD_X, ShotDrillMutator.FIELD_Y
+
+        ball_xy = np.array([random.uniform(-2500, 2500), random.uniform(-3300, 3300)])
+        drift = random.uniform(0, 2 * np.pi)
+        dspeed = random.uniform(0, 600)
+        state.ball.position = np.array([ball_xy[0], ball_xy[1], random.uniform(350, 900)], dtype=np.float32)
+        state.ball.linear_velocity = np.array([np.cos(drift) * dspeed, np.sin(drift) * dspeed,
+                                               random.uniform(-300, 600)], dtype=np.float32)
+        state.ball.angular_velocity = np.zeros(3, dtype=np.float32)
+
+        for car in cars:
+            dmin, dmax = (500, 1300) if car is near else (1500, 3000)
+            angle = random.uniform(-np.pi, np.pi)
+            pos = ball_xy + random.uniform(dmin, dmax) * np.array([np.cos(angle), np.sin(angle)])
+            pos[0] = np.clip(pos[0], -fx, fx)
+            pos[1] = np.clip(pos[1], -fy, fy)
+            yaw = _yaw_toward(pos, ball_xy) + np.radians(random.uniform(-20, 20))
+            if car is near:
+                _place_car(car, pos, yaw, random.uniform(400, 1500), random.uniform(30, 100))
+            else:
+                _place_car(car, pos, yaw, random.uniform(0, 1200), random.uniform(20, 100))

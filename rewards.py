@@ -646,3 +646,59 @@ class AirTouchReward(RewardFunction[AgentID, GameState, float]):
                 state.ball.position, state.ball.linear_velocity, defends_orange_goal=car.is_orange)
         self._prev_ball_vel = state.ball.linear_velocity.copy()
         return rewards
+
+
+HIGH_BALL_Z = 250.0     # a "high ball" starts when the ball goes above this untouched (same as the log stat)
+BALL_LANDED_Z = 110.0   # ...and it has landed when it comes back below this (ball radius ~92)
+
+
+class EarlyTouchReward(RewardFunction[AgentID, GameState, float]):
+    """Stepping stone for air play (~404M): be FIRST to a high ball, before it lands, at any height.
+
+    Air touch alone barely moved the habit in 15M steps (high balls taken before landing
+    ~27% -> ~30%): going early paid only ~6-7 per touch, because most early touches are low
+    (190-300 uu) and soft. This pays the habit itself, "don't wait for the bounce", from the
+    first, easiest version (a flip into a ball just before it lands) up. Air touch still pays
+    extra for meeting it higher.
+
+    A high ball "opens" when the ball goes above 250 uu with nobody touching it. The FIRST touch
+    after that, while the ball is still above 110 uu (not landed), pays that car:
+        direction  x  (0.3 + 0.7 x impulse)
+    direction as in AirTouchReward (1 upfield, 0.5 sideways, 0 toward your own goal); the 0.3 floor
+    lets a soft "take it first" touch count, and a real strike earns full. One payment per high
+    ball, then it closes; if the ball lands untouched it closes with no pay.
+    Exactly the "taken in the air" stat in the training printout, so that stat measures this reward.
+    """
+
+    def __init__(self):
+        self._prev_ball_vel = None
+        self._open = False
+
+    def reset(self, agents: List[AgentID], initial_state: GameState,
+              shared_info: Dict[str, Any]) -> None:
+        self._prev_ball_vel = initial_state.ball.linear_velocity.copy()
+        self._open = False
+
+    def get_rewards(self, agents: List[AgentID], state: GameState,
+                    is_terminated: Dict[AgentID, bool], is_truncated: Dict[AgentID, bool],
+                    shared_info: Dict[str, Any]) -> Dict[AgentID, float]:
+        if self._prev_ball_vel is None:
+            self._prev_ball_vel = state.ball.linear_velocity.copy()
+        impulse = impulse_factor(self._prev_ball_vel, state.ball.linear_velocity)
+        z = float(state.ball.position[2])
+        touchers = [a for a in agents if state.cars[a].ball_touches > 0]
+        rewards = {agent: 0.0 for agent in agents}
+        if self._open:
+            if touchers:
+                if z > BALL_LANDED_Z:
+                    for agent in touchers:
+                        rewards[agent] = AirTouchReward.direction_factor(
+                            state.ball.position, state.ball.linear_velocity,
+                            defends_orange_goal=state.cars[agent].is_orange) * (0.3 + 0.7 * impulse)
+                self._open = False
+            elif z < BALL_LANDED_Z:
+                self._open = False
+        elif z > HIGH_BALL_Z and not touchers:
+            self._open = True
+        self._prev_ball_vel = state.ball.linear_velocity.copy()
+        return rewards

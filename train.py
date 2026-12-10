@@ -23,7 +23,8 @@ WATCH = False  # True = show one of the games live in RLViser (needs rlviser.exe
 #   7 = stage 6 + Save 60 + defense drills, no boost drill (~236-289M; Boost pickup 80 from ~280M).
 #   8 = stage 7 + Pad guidance, Ball to goal ZS 20 -> 12 (from ~289M; ZS 6 from ~334M).
 #   9 = stage 8 + Air touch: meet the ball in the air instead of waiting for it to land (from ~389M).
-STAGE = 9
+#  10 = stage 9 + Early touch: stepping stone, first to a high ball before it lands (from ~404M).
+STAGE = 10
 # Games simulated in parallel. 15 measured ~35% faster than 12 on this laptop.
 # 32 left only ~1 GB of memory free (each process loads PyTorch's GPU libraries) and once
 # failed with "paging file is too small"; trying 28. Compare "Overall Steps per Second".
@@ -38,6 +39,10 @@ PAD_GUIDANCE_WEIGHT = 15.0
 BOOST_PICKUP_WEIGHT_S8 = 40.0
 # Stage 9: the most one air touch can pay (a hard strike at >= 500 uu height, heading upfield).
 AIR_TOUCH_WEIGHT = 60.0
+# Stage 10: the most one "first to a high ball before it lands" touch can pay (a real strike, upfield).
+# 30 -> 45 before launch (Raul): measured at 411M, a miss costs ~16 vs not trying and a success gains ~+61;
+# break-even success rate is ~29% in stage 9, ~21% at 30, ~18% at 45 (the bot succeeds ~23% when it tries).
+EARLY_TOUCH_WEIGHT = 45.0
 
 
 def make_rewards(stage):
@@ -46,7 +51,7 @@ def make_rewards(stage):
     The name is printed in the reward breakdown, so names and rewards can't get out of order.
     """
     from rlgym.rocket_league.reward_functions import GoalReward
-    from rewards import (AirTouchReward, AlignedApproachReward, BallToGoalReward, InAirReward, NewTouchReward,
+    from rewards import (AirTouchReward, AlignedApproachReward, EarlyTouchReward, BallToGoalReward, InAirReward, NewTouchReward,
                          BoostPickupReward, PadGuidanceReward, PowerTouchReward, SaveReward,
                          ShotReward, SpeedTowardBallReward, StrongTouchReward,
                          ZeroSumBallToGoalReward)
@@ -200,6 +205,15 @@ def make_rewards(stage):
         # one per car each time the ball goes up, and never for knocking it toward your own goal.
         # Everything else is exactly stage 8, so stage 8 can be restored by setting STAGE = 8.
         return make_rewards(8) + [("Air touch", AirTouchReward(), AIR_TOUCH_WEIGHT)]
+    if stage == 10:
+        # ~404M: stage 9 for 15M steps barely moved the habit (high balls taken before landing
+        # ~27% -> ~30%, air hits back to ~8%). Going early paid only ~6-7 per touch (most early
+        # touches are low and soft) against return swings of ~100. A high-ball drill was tested
+        # and didn't help (the bot took the drill's ball in the air only 15% of the time).
+        # Early touch is the stepping stone: it pays the habit itself (first to a high ball, before
+        # it lands, at any height), ~33 per touch (weight 45) on touches the bot ALREADY makes
+        # (~1 per car-min), adding ~2.3% of return variance. Air touch still pays extra for meeting it higher.
+        return make_rewards(9) + [("Early touch", EarlyTouchReward(), EARLY_TOUCH_WEIGHT)]
     raise ValueError(f"No reward set for STAGE = {stage}")
 
 
