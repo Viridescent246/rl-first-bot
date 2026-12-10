@@ -1,0 +1,26 @@
+# Extracted from your own Rocket League install - never publish these
+collision_meshes/
+collision-meshes/
+
+# Local Python environment and caches
+venv/
+__pycache__/
+*.pyc
+
+# Downloaded tools and third-party source you installed from
+dumper/
+rlgym-ppo-main/
+
+# Training checkpoints and logs (large files)
+data/
+wandb/
+
+# Training console logs
+training_log.txt
+*.log
+
+# Downloaded programs (large binaries; get them again from their own sites)
+*.exe
+
+# RLViser's own window settings
+settings.txt
