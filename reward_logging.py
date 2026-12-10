@@ -21,8 +21,14 @@ POWERSHOT_LOG_SPEED = 3000.0  # uu/s: a hit this fast AND on target counts as a 
 # then saves (touches that stopped a ball heading into your own goal),
 # then the sum of boost (0-100) the car had just before each hit,
 # then the BOOST ECONOMY, per car: boost collected, boost used, boost used while already
-# supersonic (wasted: it adds no speed), steps on an empty tank, big pads taken, small pads taken
-N_SHOT_STATS = 16
+# supersonic (wasted: it adds no speed), steps on an empty tank, big pads taken, small pads taken,
+# then AIR PLAY (~389M): air hits (car airborne, ball above ground reach), sum of ball height at hits,
+# high balls taken in the air before landing, high balls that landed untouched
+N_SHOT_STATS = 20
+AIR_HIT_Z = 190.0             # ball centre above this at a hit = out of reach from the ground (same as AirTouchReward)
+HIGH_BALL_Z = 250.0           # a "high ball" starts when the ball goes above this untouched
+BALL_LANDED_Z = 110.0         # ...and ends when touched, or when it comes back down below this (radius ~92)
+_high_ball_open = False       # is a high ball in the air right now (not touched since it went up)?
 SUPERSONIC = 2200.0            # uu/s: at this speed boosting adds nothing
 _prev_pad_timers = None        # boost pad respawn timers last step (0 = pad available)
 _prev_ball_vel = None          # ball velocity last step, to measure each touch's impulse
@@ -48,6 +54,8 @@ def _remember(state):
 
 class LoggedCombinedReward(CombinedReward):
     def reset(self, agents, initial_state, shared_info) -> None:
+        global _high_ball_open
+        _high_ball_open = False
         _remember(initial_state)
         super().reset(agents, initial_state, shared_info)
 
@@ -91,6 +99,22 @@ class LoggedCombinedReward(CombinedReward):
                     parts[n + 7] += lineup_deg
                     parts[n + 8] += 1 if flipping else 0
                     parts[n + 10] += _prev_boost.get(agent, car.boost_amount)  # boost on arrival
+                    parts[n + 18] += float(state.ball.position[2])              # ball height at hit
+                    if not car.on_ground and state.ball.position[2] > AIR_HIT_Z:
+                        parts[n + 17] += 1                                     # an air hit
+        # High balls: once the ball goes above HIGH_BALL_Z untouched, did anyone touch it before it landed?
+        global _high_ball_open
+        z = float(state.ball.position[2])
+        touched = any(state.cars[a].ball_touches > 0 for a in agents)
+        if _high_ball_open:
+            if touched:
+                parts[n + 19] += 1                    # taken in the air
+                _high_ball_open = False
+            elif z < BALL_LANDED_Z:
+                parts[n + 20] += 1                    # let it land
+                _high_ball_open = False
+        elif z > HIGH_BALL_Z and not touched:
+            _high_ball_open = True
         # Boost economy, averaged per car.
         n_cars = max(len(agents), 1)
         for agent in agents:
@@ -140,7 +164,8 @@ class RewardBreakdownLogger(MetricsLogger):
         goals_per_step = float(data[:, k].mean())
         (contacts, hits, speed_sum, on_target, powershots,
          car_speed_sum, lineup_sum, flips, saves, boost_sum,
-         collected, used, wasted, empty_steps, big_pads, small_pads) = data[:, k + 1:].sum(axis=0)
+         collected, used, wasted, empty_steps, big_pads, small_pads,
+         air_hits, hit_height_sum, high_taken, high_landed) = data[:, k + 1:].sum(axis=0)
         total = float(avg.sum()) or 1.0
         print("--------REWARD BREAKDOWN (average size per step, per car)--------")
         for name, value in zip(self.names, avg):
@@ -165,3 +190,9 @@ class RewardBreakdownLogger(MetricsLogger):
               f"used {used * per_min:.0f} (wasted {100 * wasted / used if used else 0:.0f}%) | "
               f"pads big {big_pads * per_min:.2f} small {small_pads * per_min:.2f} | "
               f"empty tank {100 * empty_steps / steps:.0f}% of time")
+        high = high_taken + high_landed
+        if hits > 0:
+            print(f"air play: air hits {100 * air_hits / hits:.1f}% of hits | "
+                  f"ball height at hit {hit_height_sum / hits:.0f} uu | "
+                  f"high balls per game minute {high / steps * 900:.2f}, "
+                  f"taken in the air {100 * high_taken / high if high else 0:.1f}%")

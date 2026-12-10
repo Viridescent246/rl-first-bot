@@ -575,3 +575,74 @@ class PadGuidanceReward(RewardFunction[AgentID, GameState, float]):
             rewards[agent] = r
             self._prev[agent] = (pos.copy(), float(car.boost_amount), self._nearest(pos, state.boost_pad_timers))
         return rewards
+
+
+# ---------------------------------------------------------------------------
+# Air play (stage 9): meet the ball in the air instead of waiting for it to land
+# ---------------------------------------------------------------------------
+AIR_START_Z = 190.0   # ball centre height (uu) where pay starts: a car on the ground reaches up to ~185
+AIR_FULL_Z = 500.0    # full pay from here up (about double-jump height)
+
+
+class AirTouchReward(RewardFunction[AgentID, GameState, float]):
+    """Rewards meeting the ball HIGH, in the air, before it lands (~389M, stage 9).
+
+    Why: at 388.7M the bot let 73% of high balls land before touching them (9 per minute),
+    and only 3.9% of its hits were above ground reach. Waiting hands the opponent the first touch.
+
+    Paid only on a real touch, never for jumping or flying around (no "brainless" jumping:
+    a jump that misses earns nothing and leaves the car out of position). Per touch, 0..1:
+        height     0 at ball height <= 190 uu (a car on the ground reaches up to ~185), 1 at >= 500
+        airborne   the car must be off the ground (wall/ceiling driving doesn't count)
+        impulse    how much THIS touch changed the ball's velocity (/1500, capped): a graze or an
+                   air-dribble nudge earns little, a real strike earns full
+        direction  1 if the ball now heads away from your own goal, 0.5 if sideways, 0 if it heads
+                   within ~60 deg of your own goal (so knocking it toward your own net never pays;
+                   Power touch already pays hard hits in any direction)
+    All multiplied. Only each car's FIRST air touch per "ball up" counts: the ball has to come back
+    down to ground reach (< 190 uu) before that car can earn again, so juggling can't farm it.
+    """
+
+    def __init__(self):
+        self._prev_ball_vel = None
+        self._used = set()   # cars that already had their air touch since the ball last came down
+
+    def reset(self, agents: List[AgentID], initial_state: GameState,
+              shared_info: Dict[str, Any]) -> None:
+        self._prev_ball_vel = initial_state.ball.linear_velocity.copy()
+        self._used = set()
+
+    @staticmethod
+    def height_factor(z: float) -> float:
+        return min(max((z - AIR_START_Z) / (AIR_FULL_Z - AIR_START_Z), 0.0), 1.0)
+
+    @staticmethod
+    def direction_factor(ball_pos, ball_vel, defends_orange_goal: bool) -> float:
+        speed = float(np.linalg.norm(ball_vel))
+        if speed < 1e-6:
+            return 0.0
+        own_goal = np.asarray(ORANGE_GOAL_BACK if defends_orange_goal else BLUE_GOAL_BACK, dtype=float)
+        to_own = own_goal - np.asarray(ball_pos, dtype=float)
+        cos_own = float(np.dot(ball_vel, to_own)) / (speed * float(np.linalg.norm(to_own)) + 1e-9)
+        return min(max(0.5 - cos_own, 0.0), 1.0)
+
+    def get_rewards(self, agents: List[AgentID], state: GameState,
+                    is_terminated: Dict[AgentID, bool], is_truncated: Dict[AgentID, bool],
+                    shared_info: Dict[str, Any]) -> Dict[AgentID, float]:
+        if self._prev_ball_vel is None:
+            self._prev_ball_vel = state.ball.linear_velocity.copy()
+        impulse = impulse_factor(self._prev_ball_vel, state.ball.linear_velocity)
+        height = self.height_factor(float(state.ball.position[2]))
+        if height <= 0.0:
+            self._used.clear()          # the ball is back within ground reach: everyone can earn again
+        rewards = {}
+        for agent in agents:
+            car = state.cars[agent]
+            if car.ball_touches <= 0 or car.on_ground or height <= 0.0 or agent in self._used:
+                rewards[agent] = 0.0
+                continue
+            self._used.add(agent)
+            rewards[agent] = height * impulse * self.direction_factor(
+                state.ball.position, state.ball.linear_velocity, defends_orange_goal=car.is_orange)
+        self._prev_ball_vel = state.ball.linear_velocity.copy()
+        return rewards

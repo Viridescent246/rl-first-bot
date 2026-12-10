@@ -25,8 +25,8 @@ TRAINING SETUP (bot-v3, checkpoints in data/checkpoints/bot-v3, every 1M, keeps 
 - Observation: DefaultObs (92) + pad vision (20) = 112 (pad_vision_obs.py: 4 nearest available pads, car frame: forward, right, distance, big, present). Checkpoints before ~258M have 92 inputs; graft.py widened the 258M checkpoint with zero weights (originals in data/checkpoints/pre-graft). evaluate.py slices obs for old bots automatically.
 - STAGE switch in train.py (make_rewards). Rewards are NOT saved in checkpoints, so the network carries over between stages.
 
-CURRENT: STAGE 8 (started at ~299M)
-- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 12, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15. (ZS 6 from ~320M, see below.)
+CURRENT: STAGE 9 from ~389M (see STAGE 9 below). STAGE 8 history (started at ~299M):
+- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 12, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15. (ZS 6 from the relaunch at ~334M, see below.)
 - Episode starts: kickoff 40% / chase-back defense drill 20% / front-on defense drill 20% / shot drill 10% / fast strike drill 10%.
 - Why stage 8 exists: probe_bot.py on the 289M bot showed the CRITIC values a full tank highly (+17% of the value spread, ~10x a 2000 uu push upfield) but the POLICY doesn't steer onto pads (pad left vs right changes steer by 0.02 on a -1..+1 scale). Diagnosis: credit assignment. The pickup reward arrives after the fact, buried in Ball to goal's per-step swings (it was 61% of reward). Fix: Pad guidance (per-step reward for closing in on the nearest pad when low on boost; locked target; can't be farmed) + Ball to goal ZS 20 -> 12 (less noise).
 - How to judge stage 8:
@@ -36,7 +36,31 @@ CURRENT: STAGE 8 (started at ~299M)
   4. ~15M: evaluate.py newest vs 289131302 (60 games, sampled actions).
 - Stage 8 result at ~315M: ball skills best of v3 (powershots ~0.31, on target ~22%, saves ~1.9/min, line-up 25 deg). Boost habits unchanged (big pads 1.46/min, empty tank 73%). Probe of 315034264: critic boost value +22%, pad steering difference only 0.036, policy very random (entropy 3.88 of 4.50, top move 8%, steer L/S/R 36/34/29%). Pad order bug ruled out. (304032930 was corrupted by a crash right after saving; moved to data/checkpoints/broken.)
 - ~315M: ent_coef 0.01 -> 0.005 (stage 8 rewards unchanged). Judge at ~330M: entropy drifting down, pad steering > 0.036, pads/min up; guardrail powershots ~0.31 and saves ~1.9 must not drop >10% (else back to 0.01). If pads still don't move, stop chasing boost and go to flip-for-speed.
-- ~320M (Raul's call, after only ~2.6M steps of ent_coef 0.005, entropy 3.91 -> 3.78): Ball to goal ZS 12 -> 6 too. Treated as ONE diagnosis (fine skills drowned by noise + randomness), so judge both together at ~335M. Evidence: scripted head-to-head (padchaser vs chaser, signed per-car rewards, gamma 0.99 returns): ZS was ~64% of return variance at 12; at 6 it is ~43%, return std ~94 -> ~65, pad rewards' share ~13% -> ~25%. Padchaser still out-earns chaser by ~+280/min (incentive OK). Guardrail: saves ~1.9/min, goals conceded; if worse >10%, ZS back to 12 first.
+- ent_coef 0.005 judged ALONE 317.8-333.5M (the ZS edit came after that relaunch): entropy 3.905 -> 3.62 (still sliding), clip 0.058 -> ~0.09, hits 22.9 -> 25.0, saves 1.94 -> 2.08, powershots 0.297 -> ~0.32, flips 75.7 -> ~78, on target 22.2 -> ~21.3, big pads 1.43 -> 1.55 (highest yet), empty tank 73.2 -> 72.3. Probe 333536452: top move 8% -> 12%, ball influence 0.36 -> 0.47, pad steering 0.036 -> 0.039 (no change). Verdict: keep 0.005 (sharper, small gains everywhere); randomness wasn't the pad blocker.
+- ~334M: Ball to goal ZS 12 -> 6 (next single change). Evidence: scripted head-to-head (padchaser vs chaser, signed per-car rewards, gamma 0.99 returns): ZS was ~64% of return variance at 12; at 6 it is ~43%, return std ~94 -> ~65, pad rewards' share ~13% -> ~25%. Padchaser still out-earns chaser by ~+280/min (incentive OK). Judge at ~350M: pads, empty tank, probe steering > 0.04. Guardrail: saves ~2.0/min, goals conceded; if worse >10%, ZS back to 12. Watch clip (~0.09): if > ~0.15, lower lr.
+- ZS 6 result at ~350M (17M steps, relaunch 333.5M): best single change of v3. 330-333 -> 342-351: powershots 0.33 -> ~0.44, on target 21.1 -> ~23.3, car speed at hit 1,532 -> ~1,567, ball speed 1,986 -> ~2,025, line-up 26.0 -> ~23.5 deg, saves 2.06 -> ~2.36 (+15%). Boost habits still flat (big pads 1.54 -> ~1.58, small 8.65 -> ~9.3, empty tank 72.6 -> ~71.7) and wasted boost 11.8% -> ~14.8%. Pattern: every ZS cut (20 -> 12 -> 6) gave big ball-skill gains; 7 boost attempts barely moved pads. Next: confirm with evaluate.py (newest vs 289131302), then consider ZS 6 -> 3 as the next noise cut.
+- evaluate.py 342.5M vs 289131302 (60 games, sampled): 77.5% (42W 9D 9L, 95% range 68-87%, ~+215 Elo). Goals/game 4.8 vs 2.7, powershots/game 3.17 vs 0.22, on target 24.1% vs 14.9%, car speed at hit 1,596 vs 1,477, line-up 22 vs 25 deg; even on both sides. Pads 1.57 vs 1.41 big/min, empty tank 75% vs 76% (boost habits still flat). Stage 8 + ent_coef 0.005 + ZS 6 = biggest real gain of v3.
+- ZS 3 checked and REJECTED for now: Power touch pays hard hits in ANY direction (up to ~30 for fast + flip), and only ZS (plus Goal -20) punishes hitting toward your own goal. RocketSim test (400 hard 3000 uu/s hits toward own half, 4 s, gamma 0.99): raw ZS sum ~-5.7, own goal 19%. Net for such a hit: ZS 12 = -42, ZS 6 = -8, ZS 3 = +9 (rewarded!). ZS below ~5 needs Power touch to ignore hits toward your own goal first. Next noise cut instead: remove Pad guidance.
+- ~389M plateau (since ~368M). evaluate.py 388742540 vs 342537444 (60 games, sampled): 52.5% (26W 11D 23L, range 41-64%) = no clear real-play gain. Newer bot: powershots/game 2.05 vs 1.32, big pads 1.66 vs 1.41, empty tank 73 vs 76%, but mid-flip 74.6 vs 81.6% and car speed at hit 1,485 vs 1,515 (same slip as in the logs). Plan: 1) remove Pad guidance, 2) Power touch ignores hits toward own goal, 3) flip-for-speed; watch clip (~0.095, lr 2e-4 if > 0.12).
+
+STAGE 9 (ACTIVE from the next relaunch after ~389M; STAGE = 8 restores stage 8) = stage 8 + Air touch 60
+- Raul: keep boost grabbing (Pad guidance stays). Problem he saw: the bot waits on the ground for high balls.
+- Baseline 388.7M (scratchpad air_baseline.py, training env, sampled, 60 game min; same definitions as the new printout line
+  "air play: ..."): air hits 7.8% of hits (car airborne + ball > 190 uu), ball height at hit 124 uu, high balls 9.1/game-min,
+  taken in the air before landing 26.6%. 93% of all hits already have the car airborne (flips), so "car in the air" alone means nothing.
+  A car on the ground reaches ball height <= ~184 uu (99th pct 180).
+- AirTouchReward (rewards.py): per touch = height (0 at <=190, 1 at >=500) x impulse (/1500) x direction (1 upfield, 0.5 sideways,
+  0 toward own goal) x car airborne; only each car's FIRST air touch per "ball up" (ball must come back below 190 first).
+- Evidence: in real bot play it adds 0.07-0.17% of return variance at weights 40-80 (noise is not the limit). Rejected variant
+  "time until landing": 79% of its pay went to ground-reach touches. Scripted (test_rewards 9): chaser earns 0, hopper (jumps
+  constantly) earns 0 and collapses (0.7 hits/min), jumper earns it (10-15% air hits). Head-to-head jumper vs chaser 3x40 min:
+  goals 61-69 (even), jumper +5..+22 Shot, Air touch 0.2-0.3% of variance. Weight 60: a top air strike ~ one average hit's
+  Shot + Power touch (~66), so it pulls without outweighing outcomes.
+- Judge at ~15M steps after the switch: air taken % 26.6 -> >= 32, air hits % and ball height at hit up. Guardrails: powershots
+  >= ~0.43, saves >= ~2.35, on target >= ~22%, clip < 0.12. Then evaluate.py vs 388742540 (60 games).
+  Air stats flat -> Air touch 60 -> 100. Air up but eval <= 50% (over-committing) -> 30 or back to stage 8.
+- Also: test_rewards.py steer sign is now found by physics (the old touch-count test was random and sometimes broke a run);
+  new drivers jumper/hopper; summarize_log.py has air columns.
 
 HISTORY (what was tried; don't repeat blindly)
 - Stage 0 (tutorial rewards) learned nothing; stage 1 touch warm-up fixed it (hits 0.7 -> ~20/min).
@@ -62,6 +86,7 @@ FILES
 - reward_logging.py: reward breakdown + hit/save/boost-economy stats in the training printout.
 - pad_vision_obs.py, graft.py: pad vision and zero-weight grafting.
 - summarize_log.py: log trend table (--bucket N, --all). test_rewards.py: scripted drivers per stage (idle, random, chaser, slowchase, liner, grabber, padchaser, circle, duel...).
+- milestones.py: keeps the first checkpoint after every 100M steps in data/checkpoints/milestones/bot-v3 forever (hooked into learner.save in train.py). 300032502 copied; 100M/200M of v3 were already deleted.
 - evaluate.py: head-to-head matches (--a --b --games 60; ~11 min). watch_match.py: watch two checkpoints in RLViser. probe_bot.py: what a checkpoint believes (critic boost value, pad-vision influence, pad steering test).
 - Useful checkpoints: bot-v3/289131302 (last before stage 8), 251027088, 235925382, 159517026 (stage 4 end); bot-v2/181023198 (common opponent); yardstick/bot-v3-64704650.
 

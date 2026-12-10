@@ -9,6 +9,7 @@ Both cars use the same scripted driver, one driver at a time:
     random  presses random buttons (what a fresh bot does)
     chaser  drives at the ball at full speed and keeps pushing it (can it farm contact?)
     liner   drives round to a spot behind the ball first, then hits it toward their goal
+    jumper  chaser that jumps to meet high balls (air play)    hopper  chaser that jumps all the time (farm test)
 A good warm-up reward pays the chaser far more than random, and random a little more than idle.
 """
 import sys
@@ -105,6 +106,43 @@ def padchaser(car, ball, pad_timers):
 CIRCLE = find_action(1, 1, 0)   # full throttle, full steer, no boost: drives in circles
 
 
+def _jump_action(steer):
+    """Full throttle + jump + boost, no pitch/roll. The lookup table has no steering while
+    jumping, so every steer direction maps to the same straight jump."""
+    for i, row in enumerate(TABLE):
+        if (row[0], row[2], row[4], row[5], row[6]) == (1, 0, 0, 1, 1):
+            return i
+    raise ValueError("no jump action")
+
+
+JUMP = None   # filled in lazily (steer -> action index)
+
+
+def jumper(car, ball):
+    """Chaser that goes for HIGH balls: when the ball is up (200-700 uu) and close ahead, it jumps
+    and holds jump (a scripted 'meet it in the air'). Otherwise it chases on the ground."""
+    global JUMP
+    if JUMP is None:
+        JUMP = {s: _jump_action(s) for s in (-1, 0, 1)}
+    a = chaser(car, ball)
+    steer = [k for k, v in CHASE.items() if v == a][0]
+    d = np.linalg.norm(ball.position[:2] - car.physics.position[:2])
+    z = ball.position[2]
+    if 200 < z < 700 and d < 250 + 0.8 * z:
+        return JUMP[steer]
+    return a
+
+
+def hopper(car, ball):
+    """Farm test: chaser that jumps EVERY time it can, whatever the ball is doing (brainless jumping)."""
+    global JUMP
+    if JUMP is None:
+        JUMP = {s: _jump_action(s) for s in (-1, 0, 1)}
+    a = chaser(car, ball)
+    steer = [k for k, v in CHASE.items() if v == a][0]
+    return JUMP[steer]
+
+
 def keeper(car, ball):
     """Scripted goalkeeper: waits on the line between its own goal and the ball, ~700 uu out,
     and only attacks the ball once it comes within 1,500 uu of its goal."""
@@ -129,6 +167,7 @@ def run(env, driver):
     totals = np.zeros(k)
     contacts = hits = saves = boost_hits = 0
     economy = np.zeros(6)
+    air = np.zeros(4)
     steps_stats = np.zeros(3)   # car speed, line-up angle, mid-flip (sums over hits)
     env.reset()
     for _ in range(STEPS):
@@ -143,6 +182,10 @@ def run(env, driver):
                 a = CHASE_SLOW[[k for k, v in CHASE.items() if v == chaser(car, state.ball)][0]]
             elif driver == "padchaser":
                 a = padchaser(car, state.ball, state.boost_pad_timers)
+            elif driver == "jumper":
+                a = jumper(car, state.ball)
+            elif driver == "hopper":
+                a = hopper(car, state.ball)
             elif driver == "circle":
                 a = CIRCLE
             elif driver == "grabber":
@@ -165,6 +208,7 @@ def run(env, driver):
         saves += parts[k + 9]
         boost_hits += parts[k + 10]
         economy += parts[k + 11:k + 17]   # per car: collected, used, wasted, empty, big, small
+        air += parts[k + 17:k + 21]       # air hits, ball height sum, high balls taken / landed
         if any(terminated.values()) or any(truncated.values()):
             env.reset()
     minutes = STEPS / 900
@@ -179,6 +223,10 @@ def run(env, driver):
     print(f"    boost economy per car-minute: collected {c / minutes:.0f} | used {u / minutes:.0f} "
           f"(wasted {100 * w / u if u else 0:.0f}%) | pads big {big / minutes:.2f} small {small / minutes:.2f} | "
           f"empty tank {100 * e / STEPS:.0f}% of time")
+    high = air[2] + air[3]
+    if hits:
+        print(f"    air play: air hits {100 * air[0] / hits:.1f}% of hits | ball height at hit {air[1] / hits:.0f} | "
+              f"high balls/min {high / minutes:.1f}, taken in the air {100 * air[2] / high if high else 0:.0f}%")
     for name, v in zip(names, per_min):
         print(f"    {name:<16}{v:>9.1f}/min  ({100 * v / max(per_min.sum(), 1e-9):4.1f}%)")
 
@@ -189,22 +237,19 @@ if __name__ == "__main__":
     train.WATCH = False
     env = train.build_env().rlgym_env
 
-    # Figure out which steer sign turns toward the ball: try both, keep the one that touches more.
-    best = None
-    for sign in (1, -1):
-        STEER_SIGN = sign
-        globals()["STEER_SIGN"] = sign
+    # Figure out which steer sign turns LEFT, by physics rather than by luck: drive with steer +1
+    # for 1 s and see which way the car's nose turned. (The old "try both, keep the one that
+    # touches more" test was random: drill starts differ, so it sometimes picked the wrong sign.)
+    turns = []
+    for _ in range(5):
         env.reset()
-        touches = 0
-        for _ in range(900):
-            st = env.state
-            _, _, term, trunc = env.step({a: np.array([chaser(c, st.ball)]) for a, c in st.cars.items()})
-            touches += sum(c.ball_touches > 0 for c in env.state.cars.values())
-            if any(term.values()) or any(trunc.values()):
-                env.reset()
-        if best is None or touches > best[1]:
-            best = (sign, touches)
-    globals()["STEER_SIGN"] = best[0]
+        agent = next(iter(env.state.cars))
+        before = env.state.cars[agent].physics.forward[:2].copy()
+        for _ in range(15):
+            env.step({a: np.array([CHASE[1]]) for a in env.state.cars})
+        after = env.state.cars[agent].physics.forward[:2]
+        turns.append(np.sign(before[0] * after[1] - before[1] * after[0]))   # >0: turned left
+    globals()["STEER_SIGN"] = 1 if sum(turns) > 0 else -1
 
     print(f"Testing STAGE {train.STAGE} reward set")
     for driver in (sys.argv[2].split(",") if len(sys.argv) > 2 else ("idle", "random", "chaser", "liner")):

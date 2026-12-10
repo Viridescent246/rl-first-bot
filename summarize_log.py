@@ -30,6 +30,10 @@ PATTERNS = {
     "big pads": r"pads big ([\d.]+)",
     "sm pads": r"small ([\d.]+) \|",
     "empty %": r"empty tank (\d+)%",
+    "air hit %": r"air hits ([\d.]+)% of hits",
+    "hit height": r"ball height at hit (\d+) uu",
+    "high/min": r"high balls per game minute ([\d.]+)",
+    "air taken%": r"taken in the air ([\d.]+)%",
     "shot rw": r"^Shot\s+([\d.]+)",
     "ptouch rw": r"^Power touch\s+([\d.]+)",
 }
