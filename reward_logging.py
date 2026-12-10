@@ -12,7 +12,7 @@ from rlgym.rocket_league.api import GameState
 from rlgym.rocket_league.reward_functions import CombinedReward
 from rlgym_ppo.util import MetricsLogger
 
-from rewards import hit_setup, save_value, shot_info
+from rewards import BALL_RADIUS, goal_line_crossing, hit_setup, launch_angle_deg, save_value, shot_info
 
 HIT_MIN_IMPULSE = 500.0       # uu/s: a touch that changes the ball's velocity this much is a "hit"
 POWERSHOT_LOG_SPEED = 3000.0  # uu/s: a hit this fast AND on target counts as a powershot
@@ -23,8 +23,11 @@ POWERSHOT_LOG_SPEED = 3000.0  # uu/s: a hit this fast AND on target counts as a 
 # then the BOOST ECONOMY, per car: boost collected, boost used, boost used while already
 # supersonic (wasted: it adds no speed), steps on an empty tank, big pads taken, small pads taken,
 # then AIR PLAY (~389M): air hits (car airborne, ball above ground reach), sum of ball height at hits,
-# high balls taken in the air before landing, high balls that landed untouched
-N_SHOT_STATS = 20
+# high balls taken in the air before landing, high balls that landed untouched,
+# then SHOT HEIGHT (~436M): hits heading toward the opponent's goal line ("shots"), sum of their launch
+# angle (deg), lifted shots (> LIFTED_DEG), on-target shots, on-target shots that reach the line in the air
+N_SHOT_STATS = 25
+LIFTED_DEG = 10.0             # a shot rising more steeply than this counts as "lifted"
 AIR_HIT_Z = 190.0             # ball centre above this at a hit = out of reach from the ground (same as AirTouchReward)
 HIGH_BALL_Z = 250.0           # a "high ball" starts when the ball goes above this untouched
 BALL_LANDED_Z = 110.0         # ...and ends when touched, or when it comes back down below this (radius ~92)
@@ -102,6 +105,15 @@ class LoggedCombinedReward(CombinedReward):
                     parts[n + 18] += float(state.ball.position[2])              # ball height at hit
                     if not car.on_ground and state.ball.position[2] > AIR_HIT_Z:
                         parts[n + 17] += 1                                     # an air hit
+                    cross = goal_line_crossing(state.ball, attacks_orange)
+                    if cross is not None:                                      # a shot (toward their goal line)
+                        angle = launch_angle_deg(state.ball.linear_velocity)
+                        parts[n + 21] += 1
+                        parts[n + 22] += angle
+                        parts[n + 23] += 1 if angle > LIFTED_DEG else 0
+                        if on_target:
+                            parts[n + 24] += 1
+                            parts[n + 25] += 1 if cross[1] > BALL_RADIUS else 0   # reaches the line in the air
         # High balls: once the ball goes above HIGH_BALL_Z untouched, did anyone touch it before it landed?
         global _high_ball_open
         z = float(state.ball.position[2])
@@ -165,7 +177,8 @@ class RewardBreakdownLogger(MetricsLogger):
         (contacts, hits, speed_sum, on_target, powershots,
          car_speed_sum, lineup_sum, flips, saves, boost_sum,
          collected, used, wasted, empty_steps, big_pads, small_pads,
-         air_hits, hit_height_sum, high_taken, high_landed) = data[:, k + 1:].sum(axis=0)
+         air_hits, hit_height_sum, high_taken, high_landed,
+         shots, launch_sum, lifted, shots_on, shots_on_air) = data[:, k + 1:].sum(axis=0)
         total = float(avg.sum()) or 1.0
         print("--------REWARD BREAKDOWN (average size per step, per car)--------")
         for name, value in zip(self.names, avg):
@@ -196,3 +209,7 @@ class RewardBreakdownLogger(MetricsLogger):
                   f"ball height at hit {hit_height_sum / hits:.0f} uu | "
                   f"high balls per game minute {high / steps * 900:.2f}, "
                   f"taken in the air {100 * high_taken / high if high else 0:.1f}%")
+        if shots > 0:
+            print(f"shot height: launch angle {launch_sum / shots:.1f} deg | "
+                  f"lifted (>{LIFTED_DEG:.0f} deg) {100 * lifted / shots:.1f}% of shots | "
+                  f"on-target arriving in the air {100 * shots_on_air / shots_on if shots_on else 0:.1f}%")

@@ -34,6 +34,9 @@ PATTERNS = {
     "hit height": r"ball height at hit (\d+) uu",
     "high/min": r"high balls per game minute ([\d.]+)",
     "air taken%": r"taken in the air ([\d.]+)%",
+    "launch deg": r"shot height: launch angle ([-\d.]+) deg",
+    "lifted %": r"lifted \(>\d+ deg\) ([\d.]+)% of shots",
+    "air shot%": r"on-target arriving in the air ([\d.]+)%",
     "shot rw": r"^Shot\s+([\d.]+)",
     "ptouch rw": r"^Power touch\s+([\d.]+)",
 }

@@ -14,6 +14,8 @@ except air_baseline.py, which writes the .npz you give it.
 | `whiff_cost.py <ckpt> <min>` | Going for a high ball: return after success vs miss vs not trying, and the success rate | why the bot waited; Early touch 45 |
 | `drill_test.py <ckpt> <min> normal\|drill` | Does the high-ball drill create more air touches for this bot? | the drill was NOT adopted |
 | `h2h_drv.py <stage> <driver>` | Scripted driver vs chaser head-to-head: goals, signed rewards, variance shares | zero-sum / over-commit checks |
+| `shot_height.py <ckpt> <min>` | How high does the bot shoot? Launch angles by hit type, where on-target shots cross the goal line, and how often each height scores | stage 11 (Shot lift) |
+| `lift_noise.py <ckpt> <min>` | How often ShotLiftReward would pay this bot, and its share of return variance at several weights | Shot lift weight 120 |
 
 Earlier one-off checks (in git history of HANDOFF.md, not kept as scripts): pad order vs BOOST_LOCATIONS,
 the ZS own-goal test (hard hits toward your own half), the padchaser head-to-head.

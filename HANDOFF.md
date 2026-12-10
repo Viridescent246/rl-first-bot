@@ -26,18 +26,21 @@ TRAINING SETUP (bot-v3, checkpoints in data/checkpoints/bot-v3 every 1M, keeps t
 - STAGE switch in train.py (make_rewards). Rewards are NOT saved in checkpoints, and neither is ent_coef.
 - milestones.py (hooked into learner.save): the first checkpoint after every 100M is copied to data/checkpoints/milestones/bot-v3 forever. Have: 300032502, 400143744. (v3's 100M/200M were deleted before this existed.)
 
-CURRENT: STAGE 10 (live since the 416.5M relaunch)
-- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 6, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15, Air touch 60, Early touch 45.
+CURRENT: STAGE 11 (written ~436M; live from the next relaunch) = stage 10 + Shot lift 120
+- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 6, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15, Air touch 60, Early touch 45, Shot lift 120.
 - Episode starts: kickoff 40% / chase-back defense drill 20% / front-on defense drill 20% / shot drill 10% / fast strike drill 10%.
-- Air touch (stage 9): per touch = ball height (0 at <=190 uu, 1 at >=500) x impulse (/1500) x direction (1 upfield, 0.5 sideways, 0 toward own goal); car must be airborne; only each car's first air touch per "ball up".
-- Early touch (stage 10, the stepping stone): the FIRST touch on a high ball (went above 250 uu untouched) before it lands (> 110 uu), any height: direction x (0.3 + 0.7 x impulse). Exactly the "taken in the air" stat in the printout.
-- First read at ~421M (5M steps in): taken in the air 30-31% -> 34.4%, air hits ~8.5 -> 10.3%, ball height at hit 126 -> 130. Saves 2.9-3.0 -> 2.7 (watch), powershots ~0.5, pads 1.85/min (best), clip ~0.10.
-- How to judge (~15M steps after 416.5M, i.e. ~431M):
-  taken in the air >= 36%, air hits % and ball height at hit up.
-  Guardrails: powershots >= ~0.45, saves >= ~2.5, on target >= ~23%, clip < 0.12 (if > 0.12, lr 3e-4 -> 2e-4).
-  Then evaluate.py newest vs 388742540 (or the 400M milestone), 60 games.
-  Flat -> add the high-ball drill (drills.py HighBallDrillMutator, built, unused) for more reps, or Early 45 -> 60.
-  Saves/goals conceded worse (over-committing) -> back to stage 9 (STAGE = 9) or Early 30.
+- Shot lift (stage 11, stepping stone): per touch = lift (0 at launch <= 3 deg, 1 at >= 15 deg) x power (ball speed /4000) x impulse (/1500), only if the ball's path crosses the goal line between the posts and not over the crossbar. Real lifted shots pay ~0.15 of the weight (~18 at 120); ~1.4 paid touches per car-min; ~1.9% of return variance. Scripted drivers (idle/random/chaser/liner/jumper/hopper) earn 0.7-4.6/min: no farming. h2h jumper/liner vs chaser: Shot lift 2.1-2.6% of variance, no style flipped from losing to winning.
+- Why (Raul saw rolling shots; analysis/shot_height.py, 435.5M, 120 min): median launch 3 deg, 22% of shots > 10 deg; 96.5% of on-target shots bounce before the goal line and score 18%; the 27 that reached the line in the air scored 59% (small sample, likely closer range too). Raul judged "only pay high crossings" too rare (~0.1 per car-min): this is rung 1. Rung 2 later: pay by crossing height.
+- New printout line "shot height": launch angle (mean, deg), lifted (> 10 deg) % of shots, on-target arriving in the air %. summarize_log.py columns: launch deg, lifted %, air shot%. Baseline at 435.5M (10-120 min rollouts): mean launch ~6.5 deg, lifted ~21-22%, on-target in the air ~3.5-7%.
+- How to judge (~15M steps after the stage 11 relaunch):
+  lifted % >= ~26% and launch deg up; on-target arriving in the air up.
+  Guardrails: on target >= ~23% (lifted shots sailing over = bad aim), powershots >= ~0.42, saves >= ~2.5, taken in the air >= ~34% (keep stage 10's gain), clip < 0.12.
+  Then evaluate.py newest vs the stage 10 end checkpoint, 60 games.
+  Flat -> weight 120 -> 180, or full lift at 10 deg instead of 15. On target drops > 2 points -> weight 60.
+
+STAGE 10 VERDICT (~436M; Early touch 45, live 416.5-436M)
+- Logs (428-436M vs 408-416M): taken in the air 29.6 -> ~36.3%, air hits 8.4 -> ~11.0%, ball height at hit 126 -> ~134; powershots 0.546 -> ~0.47 (-14%), on target ~24.8, saves ~2.95, clip ~0.10. All criteria passed.
+- evaluate.py 435547454 vs 416545516 (stage 9 end), 60 games: 57.5% (range 46-69%), Elo +53; goals 3.97 vs 3.07; powershots/game 1.40 vs 1.82. Kept: the air habit costs ground powershots but wins more goals.
 
 WHY STAGE 9/10 LOOK LIKE THIS (evidence; scripts in analysis/)
 - 388.7M baseline (analysis/air_baseline.py): 9.1 high balls per game minute, only 26.6% taken before landing; 7.8% of hits above ground reach. A car on the ground reaches ball height <= ~184 uu. 93% of ALL hits already have the car airborne (flips), so "car in the air" alone is meaningless.
@@ -72,17 +75,19 @@ LESSONS LEARNED
 - Change one thing (or one diagnosis) at a time; judge over 10-20M steps; test new rewards with test_rewards.py first.
 
 FILES
-- train.py: STAGE, make_rewards(stage), weights at the top (PAD_GUIDANCE_WEIGHT, BOOST_PICKUP_WEIGHT_S8, AIR_TOUCH_WEIGHT, EARLY_TOUCH_WEIGHT), build_env (episode-start mix), learner settings, graft + milestones hooks.
-- rewards.py: all rewards + helpers. Newest: SaveReward, BoostPickupReward, PadGuidanceReward, AirTouchReward, EarlyTouchReward.
+- train.py: STAGE, make_rewards(stage), weights at the top (PAD_GUIDANCE_WEIGHT, BOOST_PICKUP_WEIGHT_S8, AIR_TOUCH_WEIGHT, EARLY_TOUCH_WEIGHT, SHOT_LIFT_WEIGHT), build_env (episode-start mix), learner settings, graft + milestones hooks.
+- rewards.py: all rewards + helpers. Newest: SaveReward, BoostPickupReward, PadGuidanceReward, AirTouchReward, EarlyTouchReward, ShotLiftReward (+ goal_line_crossing, launch_angle_deg).
 - drills.py: RandomMutator, BallChaseDrill, ShotDrill (+fast), BoostRouteDrill (unused), CounterAttackDrill, HighBallDrill (unused, see above).
-- reward_logging.py: reward breakdown + hit/save/boost + "air play" stats in the printout. summarize_log.py: trend table (--bucket N, --all), incl. air columns.
+- reward_logging.py: reward breakdown + hit/save/boost + "air play" + "shot height" stats in the printout. summarize_log.py: trend table (--bucket N, --all), incl. air and shot-height columns.
 - test_rewards.py: scripted drivers per stage (idle, random, chaser, liner, padchaser, grabber, jumper, hopper, duel...). The steer sign is now found by physics (the old touch-count test was random and sometimes broke a run).
 - evaluate.py (60 games ~11 min), watch_match.py (RLViser), probe_bot.py (what a checkpoint believes), milestones.py, graft.py, pad_vision_obs.py.
 - analysis/: the measurement scripts behind the stage 8-10 decisions (see analysis/README.md).
 - Useful checkpoints: milestones 300032502, 400143744; bot-v3/342537444 (beat 289M 77.5%, auto-deleted at ~442M), 388742540 (end of stage 8, deleted at ~488M); bot-v2/181023198; yardstick/bot-v3-64704650. 289131302 is gone.
 
-IDEAS QUEUED (one at a time, after stage 10 is judged)
-- If air play keeps rising: try the high-ball drill for more reps, then a real-game eval.
+IDEAS QUEUED (one at a time, after stage 11 is judged)
+- Shot height rung 2: pay by how high on-target shots cross the goal line (upper third best), once lift is a habit.
+- ShotReward measures aim in 3D toward the goal centre, so a rising shot from far looks slightly "off target" (~-4% at 12 deg). Aim in 2D if lift stalls.
+- If air play keeps rising: try the high-ball drill for more reps.
 - Power touch: stop paying hard hits toward your own goal (closes the hole; would allow ZS below 6).
 - Flip for speed: mid-flip slipped 82 -> ~78% around 370-390M; add a stat first (flips while far from the ball), then guidance.
 - clip ~0.10 and rising: lr 3e-4 -> 2e-4 if it passes 0.12.

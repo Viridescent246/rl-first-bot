@@ -23,8 +23,9 @@ WATCH = False  # True = show one of the games live in RLViser (needs rlviser.exe
 #   7 = stage 6 + Save 60 + defense drills, no boost drill (~236-289M; Boost pickup 80 from ~280M).
 #   8 = stage 7 + Pad guidance, Ball to goal ZS 20 -> 12 (from ~289M; ZS 6 from ~334M).
 #   9 = stage 8 + Air touch: meet the ball in the air instead of waiting for it to land (from ~389M).
-#  10 = stage 9 + Early touch: stepping stone, first to a high ball before it lands (from ~404M).
-STAGE = 10
+#  10 = stage 9 + Early touch: stepping stone, first to a high ball before it lands (from ~416.5M).
+#  11 = stage 10 + Shot lift: stepping stone toward high shots that are hard to save (from ~436M).
+STAGE = 11
 # Games simulated in parallel. 15 measured ~35% faster than 12 on this laptop.
 # 32 left only ~1 GB of memory free (each process loads PyTorch's GPU libraries) and once
 # failed with "paging file is too small"; trying 28. Compare "Overall Steps per Second".
@@ -43,6 +44,11 @@ AIR_TOUCH_WEIGHT = 60.0
 # 30 -> 45 before launch (Raul): measured at 411M, a miss costs ~16 vs not trying and a success gains ~+61;
 # break-even success rate is ~29% in stage 9, ~21% at 30, ~18% at 45 (the bot succeeds ~23% when it tries).
 EARLY_TOUCH_WEIGHT = 45.0
+# Stage 11: the most one lifted shot can pay (a 4000 uu/s strike rising >= 15 deg into the goal mouth).
+# Real lifted shots pay ~0.15 of that (median launch 6 deg, power ~0.5), so at 120 a paid shot earns ~18
+# (Air touch failed at ~6-7 per touch, Early touch works at ~33), adding ~1.9% of return variance
+# (analysis/lift_noise.py at 435.5M: 0.41% at 30, 1.39% at 90). Scripted drivers can't farm it.
+SHOT_LIFT_WEIGHT = 120.0
 
 
 def make_rewards(stage):
@@ -52,7 +58,7 @@ def make_rewards(stage):
     """
     from rlgym.rocket_league.reward_functions import GoalReward
     from rewards import (AirTouchReward, AlignedApproachReward, EarlyTouchReward, BallToGoalReward, InAirReward, NewTouchReward,
-                         BoostPickupReward, PadGuidanceReward, PowerTouchReward, SaveReward,
+                         BoostPickupReward, PadGuidanceReward, PowerTouchReward, SaveReward, ShotLiftReward,
                          ShotReward, SpeedTowardBallReward, StrongTouchReward,
                          ZeroSumBallToGoalReward)
     if stage == 0:
@@ -214,6 +220,12 @@ def make_rewards(stage):
         # it lands, at any height), ~33 per touch (weight 45) on touches the bot ALREADY makes
         # (~1 per car-min), adding ~2.3% of return variance. Air touch still pays extra for meeting it higher.
         return make_rewards(9) + [("Early touch", EarlyTouchReward(), EARLY_TOUCH_WEIGHT)]
+    if stage == 11:
+        # ~436M: stage 10 kept (eval 435.5M vs 416.5M: 57.5%, goals 3.97 vs 3.07). Raul saw the shots
+        # are all rolling: median launch ~3 deg, 96.5% of on-target shots bounce before the line and
+        # score 18%, the few that arrive in the air scored ~59% (analysis/shot_height.py).
+        # Shot lift is the first rung: pay lift on shots into the goal mouth (see ShotLiftReward).
+        return make_rewards(10) + [("Shot lift", ShotLiftReward(), SHOT_LIFT_WEIGHT)]
     raise ValueError(f"No reward set for STAGE = {stage}")
 
 

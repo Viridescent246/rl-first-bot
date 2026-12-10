@@ -702,3 +702,82 @@ class EarlyTouchReward(RewardFunction[AgentID, GameState, float]):
             self._open = True
         self._prev_ball_vel = state.ball.linear_velocity.copy()
         return rewards
+
+
+# ---------------------------------------------------------------------------
+# Shot height (stage 11): put height on shots instead of rolling them along the ground
+# ---------------------------------------------------------------------------
+LIFT_START_DEG = 3.0    # launch angle (deg up) where pay starts: the bot's median shot at 435M is ~3 deg
+LIFT_FULL_DEG = 15.0    # full pay from here up (if it still goes under the crossbar)
+
+
+def launch_angle_deg(ball_vel) -> float:
+    """How steeply the ball is rising after a touch (degrees above horizontal; negative = going down)."""
+    v = np.asarray(ball_vel, dtype=float)
+    return float(np.degrees(np.arctan2(v[2], np.linalg.norm(v[:2]) + 1e-9)))
+
+
+def goal_line_crossing(ball, attacks_orange_goal: bool):
+    """(x, z) of the ball centre where its flight (with gravity, ignoring bounces) crosses the goal
+    line it attacks, or None if it isn't moving toward that line. z <= BALL_RADIUS = bounces first."""
+    pos = np.asarray(ball.position, dtype=float)
+    vel = np.asarray(ball.linear_velocity, dtype=float)
+    goal_y = BACK_WALL_Y if attacks_orange_goal else -BACK_WALL_Y
+    if (goal_y - pos[1]) * vel[1] <= 0:
+        return None
+    t = (goal_y - pos[1]) / vel[1]
+    return pos[0] + vel[0] * t, pos[2] + vel[2] * t - 0.5 * GRAVITY_Z * t * t
+
+
+class ShotLiftReward(RewardFunction[AgentID, GameState, float]):
+    """Stepping stone toward high shots (~436M, stage 11): lift the ball when shooting.
+
+    Why: at 435M the bot's shots leave at a median of 3 deg. 96.5% of its on-target shots bounce
+    before the goal line and score 18%; the few that reach the line in the air scored ~59% (the
+    opponent bot barely goes in the air to stop them). Paying only shots that cross the line high
+    would be too rare (~0.1 per car-min) to steer anything, so this first rung pays the LIFT itself
+    on shots that head into the goal mouth, at any distance.
+
+    Per touch (0..1), all multiplied:
+        lift      0 at launch <= 3 deg, 1 at >= 15 deg
+        aimed     1 if the ball's path crosses the goal line between the posts (seen from above),
+                  and it doesn't sail over the crossbar if it's still in the air there; else 0
+        power     ball speed after the touch / 4000 (as ShotReward): a soft pop-up earns little
+        impulse   how much THIS touch changed the ball's velocity: dribble nudges earn ~0
+    Later rung (if lift becomes a habit): pay by how HIGH the ball crosses the goal line.
+    """
+
+    def __init__(self):
+        self._prev_ball_vel = None
+
+    def reset(self, agents: List[AgentID], initial_state: GameState,
+              shared_info: Dict[str, Any]) -> None:
+        self._prev_ball_vel = initial_state.ball.linear_velocity.copy()
+
+    @staticmethod
+    def lift_factor(ball_vel) -> float:
+        return min(max((launch_angle_deg(ball_vel) - LIFT_START_DEG) / (LIFT_FULL_DEG - LIFT_START_DEG), 0.0), 1.0)
+
+    @staticmethod
+    def aimed(ball, attacks_orange_goal: bool) -> bool:
+        cross = goal_line_crossing(ball, attacks_orange_goal)
+        return cross is not None and abs(cross[0]) < GOAL_POST_INSIDE and cross[1] < GOAL_HEIGHT - BALL_RADIUS
+
+    def get_rewards(self, agents: List[AgentID], state: GameState,
+                    is_terminated: Dict[AgentID, bool], is_truncated: Dict[AgentID, bool],
+                    shared_info: Dict[str, Any]) -> Dict[AgentID, float]:
+        if self._prev_ball_vel is None:
+            self._prev_ball_vel = state.ball.linear_velocity.copy()
+        impulse = impulse_factor(self._prev_ball_vel, state.ball.linear_velocity)
+        lift = self.lift_factor(state.ball.linear_velocity)
+        power = min(float(np.linalg.norm(state.ball.linear_velocity)) / POWERSHOT_SPEED, 1.0)
+        rewards = {}
+        for agent in agents:
+            car = state.cars[agent]
+            if car.ball_touches <= 0 or lift <= 0.0 or impulse <= 0.0:
+                rewards[agent] = 0.0
+                continue
+            ok = self.aimed(state.ball, attacks_orange_goal=not car.is_orange)
+            rewards[agent] = lift * power * impulse if ok else 0.0
+        self._prev_ball_vel = state.ball.linear_velocity.copy()
+        return rewards
