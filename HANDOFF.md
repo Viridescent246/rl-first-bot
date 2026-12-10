@@ -26,8 +26,8 @@ TRAINING SETUP (bot-v3, checkpoints in data/checkpoints/bot-v3 every 1M, keeps t
 - STAGE switch in train.py (make_rewards). Rewards are NOT saved in checkpoints, and neither is ent_coef.
 - milestones.py (hooked into learner.save): the first checkpoint after every 100M is copied to data/checkpoints/milestones/bot-v3 forever. Have: 300032502, 400143744. (v3's 100M/200M were deleted before this existed.)
 
-CURRENT: STAGE 11 (written ~436M; live from the next relaunch) = stage 10 + Shot lift 120
-- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 6, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15, Air touch 60, Early touch 45, Shot lift 120.
+CURRENT: STAGE 11 (live since the 452.5M relaunch; Shot lift 120 -> 180 from the ~469M relaunch) = stage 10 + Shot lift 180
+- Rewards: Shot 100, Power touch 25 (flip bonus 0.5), Ball to goal ZS 6, Aligned approach 3, Speed to ball 0.5, In air 0.15, Goal 20, Save 60, Boost pickup 40, Pad guidance 15, Air touch 60, Early touch 45, Shot lift 180.
 - Episode starts: kickoff 40% / chase-back defense drill 20% / front-on defense drill 20% / shot drill 10% / fast strike drill 10%.
 - Shot lift (stage 11, stepping stone): per touch = lift (0 at launch <= 3 deg, 1 at >= 15 deg) x power (ball speed /4000) x impulse (/1500), only if the ball's path crosses the goal line between the posts and not over the crossbar. Real lifted shots pay ~0.15 of the weight (~18 at 120); ~1.4 paid touches per car-min; ~1.9% of return variance. Scripted drivers (idle/random/chaser/liner/jumper/hopper) earn 0.7-4.6/min: no farming. h2h jumper/liner vs chaser: Shot lift 2.1-2.6% of variance, no style flipped from losing to winning.
 - Why (Raul saw rolling shots; analysis/shot_height.py, 435.5M, 120 min): median launch 3 deg, 22% of shots > 10 deg; 96.5% of on-target shots bounce before the goal line and score 18%; the 27 that reached the line in the air scored 59% (small sample, likely closer range too). Raul judged "only pay high crossings" too rare (~0.1 per car-min): this is rung 1. Rung 2 later: pay by crossing height.
@@ -37,6 +37,9 @@ CURRENT: STAGE 11 (written ~436M; live from the next relaunch) = stage 10 + Shot
   Guardrails: on target >= ~23% (lifted shots sailing over = bad aim), powershots >= ~0.42, saves >= ~2.5, taken in the air >= ~34% (keep stage 10's gain), clip < 0.12.
   Then evaluate.py newest vs the stage 10 end checkpoint, 60 games.
   Flat -> weight 120 -> 180, or full lift at 10 deg instead of 15. On target drops > 2 points -> weight 60.
+- Check at ~469M (Shot lift 120, 16.5M steps): lifted 21.4 -> 24.6% (goal 26), launch 5.9 -> 6.9 deg, on-target in the air 4.7 -> 5.3%; on target 25.6 -> 27.2% (best), powershots back to ~0.52-0.61, saves 3.27, taken in the air 35.3%, clip 0.102 -> 0.108. Working but slow, nothing hurt -> raised to 180 (Raul).
+  lift_noise.py at 468.6M: 1.76 paid shots per car-min; per lifted shot / variance share: 60 -> 10 / 1.1%, 120 -> 19 / 2.4%, 180 -> 29 / 3.9%, 240 -> 39 / 5.5% (too loud).
+  Judge 180 at ~15M after its relaunch (~484M): lifted >= ~27%, air shot% >= ~6.5; guardrails as above. Back to 120 if on target drops > 2 points or clip > 0.12.
 
 STAGE 10 VERDICT (~436M; Early touch 45, live 416.5-436M)
 - Logs (428-436M vs 408-416M): taken in the air 29.6 -> ~36.3%, air hits 8.4 -> ~11.0%, ball height at hit 126 -> ~134; powershots 0.546 -> ~0.47 (-14%), on target ~24.8, saves ~2.95, clip ~0.10. All criteria passed.

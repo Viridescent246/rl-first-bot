@@ -48,7 +48,11 @@ EARLY_TOUCH_WEIGHT = 45.0
 # Real lifted shots pay ~0.15 of that (median launch 6 deg, power ~0.5), so at 120 a paid shot earns ~18
 # (Air touch failed at ~6-7 per touch, Early touch works at ~33), adding ~1.9% of return variance
 # (analysis/lift_noise.py at 435.5M: 0.41% at 30, 1.39% at 90). Scripted drivers can't farm it.
-SHOT_LIFT_WEIGHT = 120.0
+# ~469M: 120 -> 180 (Raul). 120 worked but slowly (452.5-469M: lifted 21.4 -> 24.6%, launch 5.9 -> 6.9 deg,
+# on-target in the air 4.7 -> 5.3%) with every guardrail improving (on target 27%, powershots ~0.55).
+# At the 468.6M bot: ~29 per lifted shot, 3.9% of return variance (120: 2.4%, 240: 5.5% = too loud).
+# If on target drops > 2 points or clip passes 0.12, go back to 120.
+SHOT_LIFT_WEIGHT = 180.0
 
 
 def make_rewards(stage):

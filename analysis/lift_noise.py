@@ -70,7 +70,7 @@ print(f"{minutes:.0f} game min | Shot lift pays on {len(pays)} touches ({len(pay
       f"avg {pays.mean():.3f} per paid touch (max 1), median launch of paid touches {np.median(angles):.0f} deg")
 print(f"stage 10 return std: {base.std():.1f}")
 print(f"{'weight':>6} {'pay/car-min':>12} {'avg per paid touch':>19} {'lift share of variance':>23}")
-for W in (15, 30, 45, 60, 90):
+for W in (60, 120, 180, 240):
     tot = base + W * R[:, k]
     share = np.cov(W * R[:, k], tot)[0, 1] / tot.var()
     print(f"{W:>6} {W * pays.sum() / car_min:>12.1f} {W * pays.mean():>19.1f} {100*share:>22.2f}%")
