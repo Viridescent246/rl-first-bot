@@ -40,7 +40,11 @@ def bin_of(z):
 
 steps = int(minutes * 900)
 ball_z = np.zeros(steps)
-hits = []      # per hit toward the opponent's half: launch angle (deg), ball z at hit, car airborne, flipping, on target, cross z
+hits = []      # per hit toward the opponent's goal line: launch angle (deg), ball z at hit, car airborne, flipping, on target, cross z, setup
+# "setup" = this car also made the previous touch, less than 2 s ago, and nobody else touched in between
+# (it set the ball up for itself), split by whether that first touch sent the ball up (launch > 10 deg)
+last_touch = None   # (car id, step, launch angle of that touch)
+prev_car_vel = {}    # agent -> car velocity last step (speed arriving at the ball)
 shots = []     # per on-target shot: (bin, outcome) outcome 0 goal, 1 touched first, 2 other (missed / episode cut)
 goals_z = []   # ball z on the step a goal is scored
 open_shot = None   # (bin, team of shooter)
@@ -63,20 +67,34 @@ for t in range(steps):
     elif touchers and open_shot is not None:
         shots.append((open_shot[0], 1))
         open_shot = None
+    setup = 0
     if touchers and imp >= 500 and not st.goal_scored:
         car = touchers[0]
+        cid = [a for a, c in st.cars.items() if c is car][0]
+        if last_touch is not None and last_touch[0] == cid and t - last_touch[1] <= 30:
+            setup = 2 if last_touch[2] > 10 else 1
         attacks_orange = not car.is_orange
         z_cross = crossing(ball, attacks_orange)
         if z_cross is not None:
             v = np.asarray(ball.linear_velocity, float)
             angle = float(np.degrees(np.arctan2(v[2], np.linalg.norm(v[:2]))))
             on_t = shot_info(ball, attacks_orange)[3]
+            dv = np.asarray(ball.linear_velocity, float) - np.asarray(prev_vel, float)
+            push = float(np.degrees(np.arctan2(dv[2], np.linalg.norm(dv[:2]) + 1e-9)))  # >0 = hit from below
+            cspeed = float(np.linalg.norm(prev_car_vel.get(cid, car.physics.linear_velocity)))
             hits.append((angle, float(ball.position[2]), 0 if car.on_ground else 1,
-                         1 if car.is_flipping else 0, 1 if on_t else 0, z_cross))
+                         1 if car.is_flipping else 0, 1 if on_t else 0, z_cross, setup, push, cspeed,
+                         float(np.linalg.norm(ball.linear_velocity))))
             if on_t:
                 open_shot = (bin_of(z_cross), 1 if car.is_orange else 0)
+    if touchers:
+        v = np.asarray(ball.linear_velocity, float)
+        ids = [a for a, c in st.cars.items() if c.ball_touches > 0]
+        last_touch = (ids[0] if len(ids) == 1 else None, t, float(np.degrees(np.arctan2(v[2], np.linalg.norm(v[:2]) + 1e-9))))
     prev_vel = ball.linear_velocity.copy()
+    prev_car_vel = {a: c.physics.linear_velocity.copy() for a, c in st.cars.items()}
     if any(term.values()) or any(trunc.values()):
+        last_touch = None
         if open_shot is not None:
             shots.append((open_shot[0], 2))
             open_shot = None
@@ -108,3 +126,41 @@ for b, name in enumerate(BINS):
 if len(G):
     print(f"goals: {len(G)} | ball centre height when it went in: median {np.median(G):.0f} | "
           f"upper third (>{MID_TOP:.0f}) {np.mean(G > MID_TOP):.1%} | low (<{LOW_TOP:.0f}) {np.mean(G < LOW_TOP):.1%}")
+print("launch angle by ball height at the hit:")
+for lo, hi, name in [(0, 110, "rolling (<110)"), (110, 190, "bouncing (110-190)"), (190, 300, "low air (190-300)"), (300, 9999, "high (>300)")]:
+    m = (H[:, 1] >= lo) & (H[:, 1] < hi)
+    if m.any():
+        air = m & (H[:, 4] == 1) & (H[:, 5] > BALL_RADIUS)
+        print(f"  {name:<20} {m.mean():5.1%} of shots | median launch {np.median(H[m, 0]):5.1f} deg | >10 deg {np.mean(H[m, 0] > 10):5.1%} | "
+              f"on target AND arriving in the air {air.sum() / m.sum():5.1%}")
+print("self setups (same car touched it < 2 s before, nobody in between):")
+for v, name in [(0, "no setup"), (1, "setup, flat first touch"), (2, "setup, first touch lifted it (>10 deg)")]:
+    m = H[:, 6] == v
+    if m.any():
+        air = m & (H[:, 4] == 1) & (H[:, 5] > BALL_RADIUS)
+        print(f"  {name:<40} {m.mean():5.1%} of shots | median launch {np.median(H[m, 0]):5.1f} | on target {H[m, 4].mean():5.1%} | "
+              f"on target AND arriving in the air {air.sum() / m.sum():5.1%}")
+print("HIT FROM BELOW: push angle = direction of the velocity change the hit gave the ball (deg up; >0 = struck below centre)")
+print(f"  all shots: median push {np.median(H[:, 7]):.1f} deg | push > 10 deg {np.mean(H[:, 7] > 10):.1%} | "
+      f"corr(push, launch) {np.corrcoef(H[:, 7], H[:, 0])[0, 1]:.2f}")
+for lo, hi, name in [(-90, 0, "push down (<0)"), (0, 10, "push 0-10"), (10, 25, "push 10-25"), (25, 90, "push >25")]:
+    m = (H[:, 7] >= lo) & (H[:, 7] < hi)
+    if m.any():
+        air = m & (H[:, 4] == 1) & (H[:, 5] > BALL_RADIUS)
+        print(f"  {name:<16} {m.mean():5.1%} of shots | median launch {np.median(H[m, 0]):5.1f} | on target {H[m, 4].mean():5.1%} | "
+              f"on target AND in the air {air.sum() / m.sum():5.1%} | median car speed {np.median(H[m, 8]):5.0f}")
+print("flip vs no flip, by car speed (does driving in fast lift it?):")
+for lo, hi in [(0, 1000), (1000, 1400), (1400, 1600), (1600, 1800), (1800, 2000), (2000, 3000)]:
+    for f, fname in [(1, "mid-flip"), (0, "no flip")]:
+        m = (H[:, 8] >= lo) & (H[:, 8] < hi) & (H[:, 3] == f)
+        if m.sum() >= 10:
+            air = m & (H[:, 4] == 1) & (H[:, 5] > BALL_RADIUS)
+            print(f"  car {lo:>4}-{hi:<4} {fname:<9} n={int(m.sum()):4d} | median push {np.median(H[m, 7]):5.1f} | median launch {np.median(H[m, 0]):5.1f} | "
+                  f"on target {H[m, 4].mean():5.1%} | on target AND in the air {air.sum() / m.sum():5.1%} | ball speed {np.median(H[m, 9]):5.0f}")
+print("rolling balls only (<110 uu), no flip vs flip:")
+for f, fname in [(1, "mid-flip"), (0, "no flip")]:
+    m = (H[:, 1] < 110) & (H[:, 3] == f)
+    if m.sum() >= 10:
+        print(f"  {fname:<9} n={int(m.sum()):4d} | median push {np.median(H[m, 7]):5.1f} | median launch {np.median(H[m, 0]):5.1f} | "
+              f">10 deg {np.mean(H[m, 0] > 10):5.1%} | median car speed {np.median(H[m, 8]):5.0f} | median ball speed after {np.median(H[m, 9]):5.0f} | "
+              f"on target {H[m, 4].mean():5.1%}")
