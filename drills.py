@@ -85,6 +85,7 @@ class ShotDrillMutator(StateMutator[GameState]):
     def apply(self, state: GameState, shared_info: Dict[str, Any]) -> None:
         cars: List = list(state.cars.values())
         shooter = random.choice(cars)
+        self.last_shooter_team = shooter.team_num   # read by analysis scripts
         s = 1.0 if shooter.team_num == BLUE_TEAM else -1.0   # +1: attacks the orange goal (+y)
         goal = np.array([0.0, s * BACK_WALL_Y])
 
@@ -290,3 +291,125 @@ class HighBallDrillMutator(StateMutator[GameState]):
                 _place_car(car, pos, yaw, random.uniform(400, 1500), random.uniform(30, 100))
             else:
                 _place_car(car, pos, yaw, random.uniform(0, 1200), random.uniform(20, 100))
+
+
+class BounceDrillMutator(StateMutator[GameState]):
+    """Finish a BOUNCING ball (setup plan, rung 1, ~505M): as if the shooter had just popped it up.
+
+    analysis/setup_check.py at 504.7M: off bouncing balls (110-190 uu) the bot's shots reach the goal
+    in the air 6x as often as off rolling balls and score more per on-target shot, but it can't strike
+    them: powershots 0.6% vs 5.3%, on target 30% vs 52%. A self-setup reward would pay too rarely
+    (0.07 per car-min), so first the bot practises the FINISH, paid by the rewards it already has.
+
+    - Ball: in the attacking half, 150-450 uu up, moving 200-900 uu/s roughly toward the goal it is
+      attacked on (+/-40 deg) and -300..+500 uu/s vertically, so it is bouncing as the shooter arrives.
+    - Shooter (random team): 900-2000 uu behind the ball on the goal->ball line (+/-25 deg), facing it,
+      already moving 800-1800 uu/s, 30-100 boost.
+    - Defender: like the shot drill, half the time in goal, half the time out of position in its own
+      half, but never closer than 1500 uu to the ball (the shooter has space).
+    Must run after FixedTeamSizeMutator (it moves existing cars). Designed for 1v1.
+
+    messy=True (stage 14, ~535M): bounces like real games, from DIFFERENT ANGLES. Stage 13's clean drill
+    made the bot stronger (65% vs 504.7M) but real-game bounce finishing didn't improve: the clean bounces
+    were already easy (43% scored in 10 s). Real bounces go sideways or come back at the car, and the car
+    isn't lined up. Same space as the clean drill (Raul: different angles, not more contested):
+    - Ball: same height and vertical speed, but heading in ANY direction at 200-1100 uu/s.
+    - Shooter: 900-2000 uu from the ball, 25-110 deg off the goal->ball line (either side, so never
+      lined up), facing the ball (+/-20 deg), 500-1800 uu/s, 30-100 boost.
+    """
+
+    SPACE = 1500.0
+
+    def __init__(self, messy: bool = False):
+        self.messy = messy
+
+    def apply(self, state: GameState, shared_info: Dict[str, Any]) -> None:
+        cars: List = list(state.cars.values())
+        shooter = random.choice(cars)
+        self.last_shooter_team = shooter.team_num   # read by analysis scripts
+        s = 1.0 if shooter.team_num == BLUE_TEAM else -1.0   # +1: attacks the orange goal (+y)
+        goal = np.array([0.0, s * BACK_WALL_Y])
+        fx, fy = ShotDrillMutator.FIELD_X, ShotDrillMutator.FIELD_Y
+
+        ball_xy = np.array([random.uniform(-2500, 2500), s * random.uniform(500, 3300)])
+        to_goal = goal - ball_xy
+        if self.messy:
+            heading = random.uniform(-np.pi, np.pi)
+            hspeed = random.uniform(200, 1100)
+        else:
+            heading = np.arctan2(to_goal[1], to_goal[0]) + np.radians(random.uniform(-40, 40))
+            hspeed = random.uniform(200, 900)
+        state.ball.position = np.array([ball_xy[0], ball_xy[1], random.uniform(150, 450)], dtype=np.float32)
+        state.ball.linear_velocity = np.array([np.cos(heading) * hspeed, np.sin(heading) * hspeed,
+                                               random.uniform(-300, 500)], dtype=np.float32)
+        state.ball.angular_velocity = np.zeros(3, dtype=np.float32)
+
+        away_from_goal = ball_xy - goal
+        off = random.uniform(25, 110) * random.choice((-1, 1)) if self.messy else random.uniform(-25, 25)
+        angle = np.arctan2(away_from_goal[1], away_from_goal[0]) + np.radians(off)
+        pos = ball_xy + random.uniform(900, 2000) * np.array([np.cos(angle), np.sin(angle)])
+        pos[0] = np.clip(pos[0], -fx, fx)
+        pos[1] = np.clip(pos[1], -fy, fy)
+        if self.messy:
+            yaw = _yaw_toward(pos, ball_xy) + np.radians(random.uniform(-20, 20))
+            _place_car(shooter, pos, yaw, random.uniform(500, 1800), random.uniform(30, 100))
+        else:
+            yaw = _yaw_toward(pos, ball_xy) + np.radians(random.uniform(-10, 10))
+            _place_car(shooter, pos, yaw, random.uniform(800, 1800), random.uniform(30, 100))
+
+        for car in cars:
+            if car is shooter:
+                continue
+            for _ in range(20):   # keep the defender at least SPACE from the ball
+                if random.random() < 0.5:   # goalkeeper
+                    dpos = np.array([random.uniform(-800, 800), s * random.uniform(4300, 4800)])
+                else:                       # out of position somewhere in its own half
+                    dpos = np.array([random.uniform(-3000, 3000), s * random.uniform(1000, 4500)])
+                if np.linalg.norm(dpos - ball_xy) >= self.SPACE:
+                    break
+            else:
+                dpos = np.array([0.0, s * 4700.0])
+            _place_car(car, dpos, _yaw_toward(dpos, ball_xy), 0.0, random.uniform(20, 100))
+
+
+class ChipDefenseDrillMutator(StateMutator[GameState]):
+    """A chip over the defender's head toward its goal (Raul, ~553M: playing the bot himself, chipping it
+    over the bot is "a free goal every time"). NOT USED IN TRAINING YET: analysis/chip_test.py measures it.
+
+    - Defender (random team): 2500-4500 uu out from its own goal line, |x| < 1500, facing upfield toward the
+      ball, moving 0-1200 uu/s upfield (it was challenging), 20-100 boost.
+    - Ball: 300-900 uu upfield of the defender, 200-450 uu up, lobbed back over the defender toward its goal
+      mouth: 1000-1700 uu/s horizontally, +400..+800 uu/s up (peaks ~450-900 uu, over a jumping car's reach
+      near the defender, but it can be met with a jump/aerial early or saved after turning back).
+    - Attacker: 800-1800 uu behind the ball (upfield), facing the defender's goal, 1000-1800 uu/s: it just chipped it.
+    Must run after FixedTeamSizeMutator (it moves existing cars). Designed for 1v1.
+    """
+
+    def apply(self, state: GameState, shared_info: Dict[str, Any]) -> None:
+        cars: List = list(state.cars.values())
+        defender = random.choice(cars)
+        self.last_defender_team = defender.team_num   # read by analysis scripts
+        d = -1.0 if defender.team_num == BLUE_TEAM else 1.0   # side of the defender's goal (blue goal is -y)
+        u = -d                                                 # upfield, away from the defender's goal
+        goal_y = d * BACK_WALL_Y
+        fx, fy = ShotDrillMutator.FIELD_X, ShotDrillMutator.FIELD_Y
+
+        dpos = np.array([random.uniform(-1500, 1500), goal_y + u * random.uniform(2500, 4500)])
+        ball_xy = dpos + np.array([random.uniform(-400, 400), u * random.uniform(300, 900)])
+        target = np.array([random.uniform(-700, 700), goal_y])
+        to_target = (target - ball_xy) / np.linalg.norm(target - ball_xy)
+        hspeed = random.uniform(1000, 1700)
+        state.ball.position = np.array([ball_xy[0], ball_xy[1], random.uniform(200, 450)], dtype=np.float32)
+        state.ball.linear_velocity = np.array([to_target[0] * hspeed, to_target[1] * hspeed,
+                                               random.uniform(400, 800)], dtype=np.float32)
+        state.ball.angular_velocity = np.zeros(3, dtype=np.float32)
+
+        yaw = _yaw_toward(dpos, ball_xy) + np.radians(random.uniform(-15, 15))
+        _place_car(defender, dpos, yaw, random.uniform(0, 1200), random.uniform(20, 100))
+        for car in cars:
+            if car is defender:
+                continue
+            apos = ball_xy + np.array([random.uniform(-300, 300), u * random.uniform(800, 1800)])
+            apos[0] = np.clip(apos[0], -fx, fx)
+            apos[1] = np.clip(apos[1], -fy, fy)
+            _place_car(car, apos, _yaw_toward(apos, target), random.uniform(1000, 1800), random.uniform(20, 100))

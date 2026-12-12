@@ -25,7 +25,13 @@ WATCH = False  # True = show one of the games live in RLViser (needs rlviser.exe
 #   9 = stage 8 + Air touch: meet the ball in the air instead of waiting for it to land (from ~389M).
 #  10 = stage 9 + Early touch: stepping stone, first to a high ball before it lands (from ~416.5M).
 #  11 = stage 10 + Shot lift: stepping stone toward high shots that are hard to save (from ~436M).
-STAGE = 11
+#  12 = stage 11 with Power touch's flip bonus fading out between car speed 1600 and 2000
+#       (504.7-522.2M; FAILED: powershots -30%, fast flips only 84 -> 80%, lift flat; eval a wash).
+#  13 = stage 11 rewards + bounce drill 20% (defense drills 20/20 -> 10/10): finish bouncing balls (504.7-535.4M).
+#  14 = stage 13 with half the bounce drill MESSY (bounces from different angles) (from ~535.4M).
+#  15 = stage 14 + Chip: stepping stone, chip the ball over the opponent (553.1-601.6M).
+#  16 = stage 15 rewards; drills: chip-defense 10%, messy bounce 15 -> 5% (from ~601.6M).
+STAGE = 16
 # Games simulated in parallel. 15 measured ~35% faster than 12 on this laptop.
 # 32 left only ~1 GB of memory free (each process loads PyTorch's GPU libraries) and once
 # failed with "paging file is too small"; trying 28. Compare "Overall Steps per Second".
@@ -53,6 +59,21 @@ EARLY_TOUCH_WEIGHT = 45.0
 # At the 468.6M bot: ~29 per lifted shot, 3.9% of return variance (120: 2.4%, 240: 5.5% = too loud).
 # If on target drops > 2 points or clip passes 0.12, go back to 120.
 SHOT_LIFT_WEIGHT = 180.0
+# Stage 12: car speeds (uu/s) where Power touch's flip bonus starts fading and where it reaches 0.
+FLIP_FADE_START = 1600.0
+FLIP_FADE_END = 2000.0
+# Stage 13: share of episodes starting in the bounce drill (Raul: 20%, taken from the two defense drills).
+BOUNCE_DRILL_SHARE = 0.20
+# Stage 14: how much of the bounce drill uses the MESSY variant (bounces from different angles, ~535M).
+# ~553M: 0.10 -> 0.15 (Raul), taken from the rolling shot drill (SHOT_DRILL_SHARE 0.10 -> 0.05): the bot's
+# rolling finish is already its best skill and real games give plenty of rolling shots. Clean bounce stays 10%.
+MESSY_BOUNCE_SHARE = 0.15
+SHOT_DRILL_SHARE = 0.05
+# Stage 15: the most one chip over the opponent can pay (a real strike clearing the opponent at 330-700 uu).
+CHIP_WEIGHT = 60.0
+# Stage 16: chip-defense drill share, taken from the messy bounce drill (15% -> MESSY_BOUNCE_SHARE_S16).
+CHIP_DEFENSE_SHARE = 0.10
+MESSY_BOUNCE_SHARE_S16 = 0.05
 
 
 def make_rewards(stage):
@@ -62,7 +83,7 @@ def make_rewards(stage):
     """
     from rlgym.rocket_league.reward_functions import GoalReward
     from rewards import (AirTouchReward, AlignedApproachReward, EarlyTouchReward, BallToGoalReward, InAirReward, NewTouchReward,
-                         BoostPickupReward, PadGuidanceReward, PowerTouchReward, SaveReward, ShotLiftReward,
+                         BoostPickupReward, ChipReward, PadGuidanceReward, PowerTouchReward, SaveReward, ShotLiftReward,
                          ShotReward, SpeedTowardBallReward, StrongTouchReward,
                          ZeroSumBallToGoalReward)
     if stage == 0:
@@ -230,6 +251,37 @@ def make_rewards(stage):
         # score 18%, the few that arrive in the air scored ~59% (analysis/shot_height.py).
         # Shot lift is the first rung: pay lift on shots into the goal mouth (see ShotLiftReward).
         return make_rewards(10) + [("Shot lift", ShotLiftReward(), SHOT_LIFT_WEIGHT)]
+    if stage == 12:
+        # ~505M: stage 11 lifted shots only slowly (lifted 21 -> 26%). At car speed >= 1600 the bot
+        # flips into 88% of hits, yet there a flip adds little ball speed (+145 at 1600-1800, +66 at
+        # 1800-2000, -125 above 2000) and no-flip hits arrive in the air ~2x as often
+        # (analysis/shot_height.py at 504.7M). So the flip bonus fades out between 1600 and 2000.
+        # Everything else is exactly stage 11, so STAGE = 11 restores it.
+        return [(name, PowerTouchReward(flip_fade=(FLIP_FADE_START, FLIP_FADE_END)), weight)
+                if name == "Power touch" else (name, fn, weight)
+                for name, fn, weight in make_rewards(11)]
+    if stage == 13:
+        # ~505M: stage 12 failed and was rolled back to 504.7M. Same rewards as stage 11; the change is
+        # the bounce drill (see build_env and drills.BounceDrillMutator). analysis/setup_check.py: the bot
+        # can't finish bouncing balls in games (powershot 0.6% vs 5.3% rolling), but given a good bounce
+        # in the drill it scores more than off a rolling ball (43% vs 32% within 10 s).
+        return make_rewards(11)
+    if stage == 14:
+        # ~535M: stage 13 kept (eval 535.4M vs 504.7M: 65%, Elo +108), but real-game bounce finishing didn't
+        # improve: the clean drill's bounces were already easy. Same rewards; half the bounce drill becomes
+        # the messy variant (ball heading any way, shooter 25-110 deg off the line, same space).
+        return make_rewards(11)
+    if stage == 15:
+        # ~553M: Raul, playing the bot himself, chips it over the bot for a free goal every time (chip_test.py:
+        # the bot concedes 88% of chips). His plan: teach the bot to CHIP, so self-play makes the other side
+        # learn to defend chips. chip_rate.py at 553.1M: chips are 3.7% of hits with the opponent in front
+        # (0.25 per car-min) and score 16% vs 7%. Chip is the stepping stone; drills as stage 14.
+        return make_rewards(14) + [("Chip", ChipReward(), CHIP_WEIGHT)]
+    if stage == 16:
+        # ~601.6M: stage 15 kept (eval 601.6M vs 553.1M: 69.2%, Elo +140; chips 3.7 -> 6.8% of chances) but chip
+        # DEFENSE didn't follow (chip_test.py: conceded 85.8 -> 91.2%). Same rewards; the change is the drill mix:
+        # chip-defense drill 10% (direct reps), taken from the messy bounce drill (15 -> 5%: no gain in ~66M steps).
+        return make_rewards(15)
     raise ValueError(f"No reward set for STAGE = {stage}")
 
 
@@ -246,8 +298,8 @@ def build_env():
                                                     MutatorSequence)
     from rlgym.rocket_league import common_values
     from rlgym_ppo.util import RLGymV2GymWrapper
-    from drills import (BallChaseDrillMutator, BoostRouteDrillMutator, CounterAttackDrillMutator,
-                        RandomMutator, ShotDrillMutator)
+    from drills import (BallChaseDrillMutator, BounceDrillMutator, BoostRouteDrillMutator, ChipDefenseDrillMutator,
+                        CounterAttackDrillMutator, RandomMutator, ShotDrillMutator)
     from reward_logging import LoggedCombinedReward
 
     tick_skip = 8  # each chosen action is held for 8 physics ticks (1/15 s)
@@ -258,6 +310,30 @@ def build_env():
         starts = RandomMutator((KickoffMutator(), 0.25), (BallChaseDrillMutator(), 0.45),
                                (ShotDrillMutator(), 0.15), (ShotDrillMutator(fast=True), 0.15))
         no_touch_seconds = 10   # nobody touched it for 10 s: start over near the ball
+    elif STAGE >= 13:
+        # ~505M: + bounce drill (finish a bouncing ball with space), taken from the defense drills.
+        # The bounce drill's other car defends a bouncing shot, so some defense practice remains.
+        # If saves drop below ~3.0 at ~5M steps, go back to bounce 10% / defense 15 + 15.
+        #   kickoff 40% | chase-back 10% | front-on 10% | shooting 10% | strike 10% | bounce 20%
+        # Stage 14: the bounce share splits into clean and messy (MESSY_BOUNCE_SHARE) bounces.
+        #   535-553M: kickoff 40% | chase-back 10% | front-on 10% | shooting 10% | strike 10% | bounce 10% | messy 10%
+        #   from 553M: kickoff 40% | chase-back 10% | front-on 10% | shooting  5% | strike 10% | bounce 10% | messy 15%
+        defense = (0.40 - BOUNCE_DRILL_SHARE) / 2
+        #   from 601.6M (stage 16): ... | shooting  5% | strike 10% | bounce 10% | messy  5% | chip defense 10%
+        chip_def = 0.0
+        if STAGE >= 16:
+            messy, clean, shot, chip_def = MESSY_BOUNCE_SHARE_S16, 0.10, SHOT_DRILL_SHARE, CHIP_DEFENSE_SHARE
+        elif STAGE >= 14:
+            messy, clean, shot = MESSY_BOUNCE_SHARE, 0.10, SHOT_DRILL_SHARE
+        else:
+            messy, clean, shot = 0.0, BOUNCE_DRILL_SHARE, 0.10
+        starts = RandomMutator((ChipDefenseDrillMutator(), chip_def), (KickoffMutator(), 0.40),
+                               (CounterAttackDrillMutator(front_on=False), defense),
+                               (CounterAttackDrillMutator(front_on=True), defense),
+                               (ShotDrillMutator(), shot), (ShotDrillMutator(fast=True), 0.10),
+                               (BounceDrillMutator(), clean),
+                               (BounceDrillMutator(messy=True), messy))
+        no_touch_seconds = 30
     elif STAGE >= 7:
         # ~236M: defend the controlled attack. Kickoffs stay 40% because real matches start
         # from a kickoff (drill episodes are short, so kickoff play is more of the TIME than 40%).

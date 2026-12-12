@@ -12,7 +12,9 @@ from rlgym.rocket_league.api import GameState
 from rlgym.rocket_league.reward_functions import CombinedReward
 from rlgym_ppo.util import MetricsLogger
 
-from rewards import BALL_RADIUS, goal_line_crossing, hit_setup, launch_angle_deg, save_value, shot_info
+from rewards import (BALL_RADIUS, CHIP_CHANCE_DIST, chip_clearance, chip_height_over, goal_line_crossing,
+                     hit_setup, launch_angle_deg, save_value, shot_info)
+from rlgym.rocket_league.common_values import BACK_WALL_Y
 
 HIT_MIN_IMPULSE = 500.0       # uu/s: a touch that changes the ball's velocity this much is a "hit"
 POWERSHOT_LOG_SPEED = 3000.0  # uu/s: a hit this fast AND on target counts as a powershot
@@ -25,9 +27,13 @@ POWERSHOT_LOG_SPEED = 3000.0  # uu/s: a hit this fast AND on target counts as a 
 # then AIR PLAY (~389M): air hits (car airborne, ball above ground reach), sum of ball height at hits,
 # high balls taken in the air before landing, high balls that landed untouched,
 # then SHOT HEIGHT (~436M): hits heading toward the opponent's goal line ("shots"), sum of their launch
-# angle (deg), lifted shots (> LIFTED_DEG), on-target shots, on-target shots that reach the line in the air
-N_SHOT_STATS = 25
+# angle (deg), lifted shots (> LIFTED_DEG), on-target shots, on-target shots that reach the line in the air,
+# then FAST FLIPS (~505M, stage 12): hits with car speed >= FAST_HIT_SPEED, and how many of those were mid-flip,
+# then CHIPS (~553M, stage 15): chances (hit with the opponent in front within CHIP_CHANCE_DIST) and chips
+# (the ball's path clears the opponent, the same test ChipReward pays)
+N_SHOT_STATS = 29
 LIFTED_DEG = 10.0             # a shot rising more steeply than this counts as "lifted"
+FAST_HIT_SPEED = 1600.0       # uu/s: where stage 12 starts fading Power touch's flip bonus
 AIR_HIT_Z = 190.0             # ball centre above this at a hit = out of reach from the ground (same as AirTouchReward)
 HIGH_BALL_Z = 250.0           # a "high ball" starts when the ball goes above this untouched
 BALL_LANDED_Z = 110.0         # ...and ends when touched, or when it comes back down below this (radius ~92)
@@ -101,6 +107,21 @@ class LoggedCombinedReward(CombinedReward):
                     parts[n + 6] += car_speed
                     parts[n + 7] += lineup_deg
                     parts[n + 8] += 1 if flipping else 0
+                    s_dir = -1.0 if car.is_orange else 1.0
+                    for other in state.cars.values():
+                        if other.is_orange == car.is_orange:
+                            continue
+                        op = other.physics.position
+                        if ((s_dir * BACK_WALL_Y - op[1]) * s_dir >= 0 and (op[1] - state.ball.position[1]) * s_dir > 0
+                                and np.linalg.norm(op - state.ball.position) < CHIP_CHANCE_DIST):
+                            parts[n + 28] += 1                                 # a chip chance
+                            if (state.ball.linear_velocity[1] * s_dir > 0 and chip_clearance(
+                                    chip_height_over(state.ball.position, state.ball.linear_velocity, op)) > 0):
+                                parts[n + 29] += 1                             # a chip
+                            break
+                    if car_speed >= FAST_HIT_SPEED:
+                        parts[n + 26] += 1                                     # a fast hit
+                        parts[n + 27] += 1 if flipping else 0                  # ...flipped into
                     parts[n + 10] += _prev_boost.get(agent, car.boost_amount)  # boost on arrival
                     parts[n + 18] += float(state.ball.position[2])              # ball height at hit
                     if not car.on_ground and state.ball.position[2] > AIR_HIT_Z:
@@ -178,7 +199,8 @@ class RewardBreakdownLogger(MetricsLogger):
          car_speed_sum, lineup_sum, flips, saves, boost_sum,
          collected, used, wasted, empty_steps, big_pads, small_pads,
          air_hits, hit_height_sum, high_taken, high_landed,
-         shots, launch_sum, lifted, shots_on, shots_on_air) = data[:, k + 1:].sum(axis=0)
+         shots, launch_sum, lifted, shots_on, shots_on_air,
+         fast_hits, fast_flips, chip_chances, chips) = data[:, k + 1:].sum(axis=0)
         total = float(avg.sum()) or 1.0
         print("--------REWARD BREAKDOWN (average size per step, per car)--------")
         for name, value in zip(self.names, avg):
@@ -213,3 +235,8 @@ class RewardBreakdownLogger(MetricsLogger):
             print(f"shot height: launch angle {launch_sum / shots:.1f} deg | "
                   f"lifted (>{LIFTED_DEG:.0f} deg) {100 * lifted / shots:.1f}% of shots | "
                   f"on-target arriving in the air {100 * shots_on_air / shots_on if shots_on else 0:.1f}%")
+        if fast_hits > 0:
+            print(f"fast hits (car >= {FAST_HIT_SPEED:.0f} uu/s): {100 * fast_hits / hits:.1f}% of hits | "
+                  f"fast flips {100 * fast_flips / fast_hits:.1f}% of them")
+        print(f"chips: chances {chip_chances * per_min / 2:.2f} per car-minute | chips {chips * per_min / 2:.3f} per car-minute "
+              f"({100 * chips / chip_chances if chip_chances else 0:.1f}% of chances)")

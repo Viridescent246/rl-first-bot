@@ -16,6 +16,12 @@ except air_baseline.py, which writes the .npz you give it.
 | `h2h_drv.py <stage> <driver>` | Scripted driver vs chaser head-to-head: goals, signed rewards, variance shares | zero-sum / over-commit checks |
 | `shot_height.py <ckpt> <min>` | How high does the bot shoot? Launch angles by hit type, where on-target shots cross the goal line, and how often each height scores | stage 11 (Shot lift) |
 | `lift_noise.py <ckpt> <min>` | How often ShotLiftReward would pay this bot, and its share of return variance at several weights | Shot lift weight 120 |
+| `flip_fade_noise.py <ckpt> <min>` | Scores every touch with stage 11 and stage 12 Power touch (flip bonus fading 1600-2000 uu/s): pay taken away by car speed, return noise | Stage 12 flip fade |
+| `setup_check.py <ckpt> <min> [save.npy]` | Finish quality by ball height at the hit, self-setups (with/without space), and a candidate Setup shot reward's pay and noise | Setup / bounce plan (step 0) |
+| `bounce_drill_test.py <ckpt> <min> bounce\|messy\|shot [save.npy]` (or `merge <label> *.npy`) | Drill-only starts (10 s each): does the shooter go first, and how good is its first hit (height, power, on target, in the air, goals) | Bounce drill (setup plan rung 1) |
+| `chip_test.py <ckpt> <min> [save.npy]` (or `merge <label> *.npy`) | Ball chipped over the defending bot toward its goal: conceded %, who touches first, block/aerial attempts, saves | Air bottleneck (Raul chips it for free goals) |
+| `chip_rate.py <ckpt> <min> [save.npy]` (or `merge`) | Kickoff-start games: how often hits with the opponent in front become chips over it, and chip vs no-chip outcomes | Stage 15 Chip |
+| `chip_noise.py <ckpt> <min> [save.npz]` (or `merge`) | ChipReward pay and return-variance share at several weights (stage 14 env) | Chip weight 60 |
 
 Earlier one-off checks (in git history of HANDOFF.md, not kept as scripts): pad order vs BOOST_LOCATIONS,
 the ZS own-goal test (hard hits toward your own half), the padchaser head-to-head.

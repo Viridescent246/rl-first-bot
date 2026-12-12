@@ -37,6 +37,10 @@ PATTERNS = {
     "launch deg": r"shot height: launch angle ([-\d.]+) deg",
     "lifted %": r"lifted \(>\d+ deg\) ([\d.]+)% of shots",
     "air shot%": r"on-target arriving in the air ([\d.]+)%",
+    "fast hit%": r"fast hits \(car >= \d+ uu/s\): ([\d.]+)% of hits",
+    "fast flip%": r"fast flips ([\d.]+)% of them",
+    "chips/min": r"chips: chances [\d.]+ per car-minute \| chips ([\d.]+) per car-minute",
+    "chip %": r"chips [\d.]+ per car-minute \(([\d.]+)% of chances\)",
     "shot rw": r"^Shot\s+([\d.]+)",
     "ptouch rw": r"^Power touch\s+([\d.]+)",
 }

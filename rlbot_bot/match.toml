@@ -1,0 +1,24 @@
+# Optional: a ready-made match: you (human, blue) against the bot (orange), Soccar, default mutators.
+# Load it in the RLBot GUI if it offers loading a match file; otherwise build the same match by clicking.
+[rlbot]
+launcher = "epic"
+auto_start_agents = true
+wait_for_agents = true
+
+[match]
+game_mode = "Soccar"
+game_map_upk = "Stadium_P"
+enable_rendering = false
+
+[[cars]]
+type = "human"
+team = 0
+
+[[cars]]
+type = "rlbot"
+team = 1
+config_file = "bot.toml"
+
+[mutators]
+# everything left at its default on purpose: the bot trained with default boost, ball, gravity, speed
+match_length = "FiveMinutes"

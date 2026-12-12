@@ -1,0 +1,8 @@
+{
+  "python": "auto",
+  "checkpoint": "newest",
+  "checkpoint_base": "data/checkpoints/bot-v3",
+  "device": "cpu",
+  "threads": 2,
+  "deterministic": false
+}

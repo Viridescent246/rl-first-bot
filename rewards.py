@@ -355,12 +355,23 @@ class PowerTouchReward(RewardFunction[AgentID, GameState, float]):
       flip     +flip_bonus (default 0.5) if the car is mid-flip at the touch
     Both multiplied by the impulse factor, so only real strikes count.
     flip_bonus=0 pays purely for arriving fast (stage 5: flipping was already a habit).
+    flip_fade=(start, end) (stage 12) fades the flip bonus out with the car's speed just before
+    the touch: full at <= start, 0 at >= end. At ~1600+ uu/s a flip adds little ball speed
+    (and above 2000 it costs some) but flattens the shot (analysis/shot_height.py at 504.7M).
     """
 
-    def __init__(self, flip_bonus: float = 0.5):
+    def __init__(self, flip_bonus: float = 0.5, flip_fade=None):
         self.flip_bonus = flip_bonus
+        self.flip_fade = flip_fade   # None or (start speed, end speed) in uu/s
         self._prev = {}            # agent -> (car position, car velocity) from last step
         self._prev_ball = None     # (ball position, ball velocity) from last step
+
+    def fade_factor(self, car_speed: float) -> float:
+        """1 at or below the fade start, 0 at or above the end, a straight line between."""
+        if self.flip_fade is None:
+            return 1.0
+        start, end = self.flip_fade
+        return float(np.clip((end - car_speed) / (end - start), 0.0, 1.0))
 
     def reset(self, agents: List[AgentID], initial_state: GameState,
               shared_info: Dict[str, Any]) -> None:
@@ -394,6 +405,8 @@ class PowerTouchReward(RewardFunction[AgentID, GameState, float]):
                 closing = float(np.dot(car_vel - ball_vel, to_ball / distance))
                 closing = min(max(closing, 0.0) / CAR_MAX_SPEED, 1.0)
             flip = self.flip_bonus if car.is_flipping else 0.0
+            if flip and self.flip_fade is not None:
+                flip *= self.fade_factor(float(np.linalg.norm(car_vel)))
             rewards[agent] = (closing + flip) * impulse
         self._remember(agents, state)
         return rewards
@@ -779,5 +792,89 @@ class ShotLiftReward(RewardFunction[AgentID, GameState, float]):
                 continue
             ok = self.aimed(state.ball, attacks_orange_goal=not car.is_orange)
             rewards[agent] = lift * power * impulse if ok else 0.0
+        self._prev_ball_vel = state.ball.linear_velocity.copy()
+        return rewards
+
+
+# ---------------------------------------------------------------------------
+# Stage 15: chip the ball over the opponent
+# ---------------------------------------------------------------------------
+CHIP_CHANCE_DIST = 2500.0   # opponent within this of the ball, in front of it (between ball and its goal)
+CHIP_PASS_LATERAL = 400.0   # the ball's path passes this close (seen from above) to the opponent's spot
+CHIP_MIN_Z, CHIP_FULL_Z = 250.0, 330.0     # height over the opponent: 0 pay at 250, full at 330 (ground reach ~300)
+CHIP_HIGH_Z, CHIP_MAX_Z = 700.0, 1200.0    # full up to 700, fading to 0 at 1200 (a sky ball, not a chip)
+
+
+def chip_height_over(ball_pos, ball_vel, opp_pos):
+    """Ball centre height (gravity, no bounces) when its path passes over the opponent's spot, if it does so
+    0.1-1.5 s from now within CHIP_PASS_LATERAL; else None. Also used by analysis/chip_rate.py."""
+    v = np.asarray(ball_vel, float); p = np.asarray(ball_pos, float); q = np.asarray(opp_pos, float)
+    vxy2 = v[0] ** 2 + v[1] ** 2
+    if vxy2 < 1e-6:
+        return None
+    t = ((q[0] - p[0]) * v[0] + (q[1] - p[1]) * v[1]) / vxy2
+    if not 0.1 <= t <= 1.5:
+        return None
+    if np.hypot(p[0] + v[0] * t - q[0], p[1] + v[1] * t - q[1]) > CHIP_PASS_LATERAL:
+        return None
+    return float(p[2] + v[2] * t - 0.5 * GRAVITY_Z * t * t)
+
+
+def chip_clearance(h) -> float:
+    """0..1 for a height over the opponent: ramps in 250 -> 330, full to 700, fades out by 1200."""
+    if h is None:
+        return 0.0
+    up = np.clip((h - CHIP_MIN_Z) / (CHIP_FULL_Z - CHIP_MIN_Z), 0.0, 1.0)
+    down = np.clip((CHIP_MAX_Z - h) / (CHIP_MAX_Z - CHIP_HIGH_Z), 0.0, 1.0)
+    return float(min(up, down))
+
+
+class ChipReward(RewardFunction[AgentID, GameState, float]):
+    """Stepping stone (~553M, Raul): chip the ball OVER the opponent instead of into it.
+
+    analysis/chip_rate.py at 553.1M (480 game min, kickoff starts): 6.7 "chances" per car-min (a hit with the
+    opponent in front of the ball, within 2500 uu); 3.7% of them are chips (0.25 per car-min). Chips scored
+    16.3% (opponent touched first 43%) vs 7.1% for other hits (opponent first 72%). Shot pays power x aim even
+    when the ball goes straight into the defender, so the softer chip earns less right away while winning
+    more goals. Raul's plan: once the bot chips, self-play makes the other side learn to defend chips.
+
+    Paid only to the single car touching the ball, when an opponent is in front of the ball (between it and the
+    opponent's goal, along the field) within 2500 uu, and the ball now heads toward the opponent's goal:
+        clearance(height when the ball passes over the opponent's spot) x impulse factor
+    clearance: 0 at <= 250 uu (blockable from the ground), full 330-700, fading to 0 at 1200 (sky ball).
+    Range 0..1 per touch.
+    """
+
+    def __init__(self):
+        self._prev_ball_vel = None
+
+    def reset(self, agents: List[AgentID], initial_state: GameState,
+              shared_info: Dict[str, Any]) -> None:
+        self._prev_ball_vel = initial_state.ball.linear_velocity.copy()
+
+    def get_rewards(self, agents: List[AgentID], state: GameState,
+                    is_terminated: Dict[AgentID, bool], is_truncated: Dict[AgentID, bool],
+                    shared_info: Dict[str, Any]) -> Dict[AgentID, float]:
+        if self._prev_ball_vel is None:
+            self._prev_ball_vel = state.ball.linear_velocity.copy()
+        rewards = {agent: 0.0 for agent in agents}
+        touchers = [a for a in agents if state.cars[a].ball_touches > 0]
+        if len(touchers) == 1 and not state.goal_scored:
+            a = touchers[0]
+            car = state.cars[a]
+            s = -1.0 if car.is_orange else 1.0              # direction toward the opponent's goal (+y for blue)
+            ball = state.ball
+            if ball.linear_velocity[1] * s > 0:
+                goal_y = s * BACK_WALL_Y
+                best = 0.0
+                for other in state.cars.values():
+                    if other.is_orange == car.is_orange:
+                        continue
+                    op = other.physics.position
+                    in_front = (goal_y - op[1]) * s >= 0 and (op[1] - ball.position[1]) * s > 0
+                    if in_front and np.linalg.norm(op - ball.position) < CHIP_CHANCE_DIST:
+                        best = max(best, chip_clearance(chip_height_over(ball.position, ball.linear_velocity, op)))
+                if best > 0:
+                    rewards[a] = best * impulse_factor(self._prev_ball_vel, ball.linear_velocity)
         self._prev_ball_vel = state.ball.linear_velocity.copy()
         return rewards

@@ -1,0 +1,17 @@
+# RLBot v5 bot description. Paths are relative to this file.
+[settings]
+# Unique id RLBot uses to match the running process to this bot (any text, must stay the same
+# as the id in bot.py's last line).
+agent_id = "raul/bot-v3"
+name = "Raul Bot v3"
+# RLBot starts this command itself, with this folder as the working directory. It uses the small
+# environment .venv5 (rlbot + numpy). The network runs in a helper that bot.py starts with the
+# TRAINING venv, so PyTorch is never installed here.
+run_command = ".venv5\\Scripts\\python.exe bot.py"
+
+[details]
+description = "PPO bot trained with RLGym + rlgym-ppo (bot-v3). The network runs in a helper process in the training venv."
+fun_fact = "Learned entirely by playing itself in a simulator, no human replays."
+developer = "Raul"
+language = "python"
+tags = ["1v1"]

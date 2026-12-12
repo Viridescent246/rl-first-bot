@@ -4,6 +4,7 @@ collision-meshes/
 
 # Local Python environment and caches
 venv/
+.venv5/
 __pycache__/
 *.pyc
 
